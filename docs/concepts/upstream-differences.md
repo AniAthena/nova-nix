@@ -426,6 +426,23 @@ With `submodules = true`, nova-nix fetches some submodules upstream refuses:
 An `include` in a commit's `.gitmodules`, which could name a file on this
 machine, is not read, where upstream reads it.
 
+### Fetching from GitHub, GitLab and SourceHut
+
+A `flake:` search path entry that names a repository of a forge is held to its
+`narHash` where it has one, and is not fetched where the store holds that tree
+already. Newer upstream releases, 2.34.9 among them, read the hash there and
+check nothing against it. So it is with a Git repository the registry gives a
+`narHash`.
+
+The owner of a GitLab repository can be a group and the groups below it, with a
+slash or `%2F` between them. Upstream takes `%2F` alone.
+
+Every character of a branch or tag name is part of the name, where upstream puts
+the name into the page's address as it is, so a `#` cuts it short.
+
+`access-tokens` is not read, so a private repository is fetched through its Git
+URL, such as `git+ssh://git@github.com/owner/repo`.
+
 ### What nova-nix does not implement
 
 - Flakes, `nix-shell` and `nix-env`, `nix profile upgrade`, and

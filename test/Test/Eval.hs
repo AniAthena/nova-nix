@@ -115,6 +115,8 @@ module Test.Eval
     testFetchGitCommittedBytes,
     testFetchGitSubmodules,
     testGitSubmoduleRules,
+    testForgeRules,
+    testForgeFlakeIO,
     testFetchGitWorkTrees,
     testGitWorkTreeRules,
     testPathInterp,
@@ -203,7 +205,9 @@ import Control.Monad
     void,
     when,
     zipWithM,
+    (>=>),
   )
+import Control.Monad.State.Strict (State, modify', runState)
 import DaemonLink (isolatedStoreEnvironment)
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.Bool (bool)
@@ -230,6 +234,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import qualified Data.Text.Read as TR
 import qualified Data.Time.Clock as Clock
+import Data.Time.Clock.POSIX (getPOSIXTime)
 import Data.Void (Void, absurd)
 import Data.Word (Word32, Word64, Word8)
 import qualified Database.SQLite.Simple as SQL
@@ -502,6 +507,7 @@ import Nix.Fetch.FileUrl
     fileUrlRead,
     fileUrlRefusalDetail,
   )
+import qualified Nix.Fetch.Forge as Forge
 import Nix.Fetch.GitConvert (AttributeValue (..), AutoCrlf (..), LineSettings (..), ObjectFormat (..), PathAttributes (..), asksIndexCarriageReturn, blobObjectId, cleaning, convertLineEndings, objectFormat, refusesContent, unspecifiedAttributes, withoutIdent)
 import qualified Nix.Fetch.Input as Input
 import Nix.Fetch.Submodule (Submodule (..))
@@ -8882,8 +8888,8 @@ testSearchPathEntriesIO = do
           (withFlakes "builtins.findFile [ { path = \"flake:github:\"; } ] \"foo\""),
         refusedWith
           "a flake: entry naming a flake nova-nix does not fetch is refused, naming the entry and the flake"
-          "search path entry 'flake:github:NixOS/nixpkgs' names the flake 'github:NixOS/nixpkgs', which nova-nix does not fetch"
-          (withFlakes "builtins.findFile [ { path = \"flake:github:NixOS/nixpkgs\"; } ] \"foo\""),
+          "search path entry 'flake:hg+https://nova-nix.invalid/repo' names the flake 'hg+https://nova-nix.invalid/repo', which nova-nix does not fetch"
+          (withFlakes "builtins.findFile [ { path = \"flake:hg+https://nova-nix.invalid/repo\"; } ] \"foo\""),
         runTestIO
           "a flake: entry no lookup reaches is not read"
           dir
@@ -9901,7 +9907,8 @@ testBatchF = do
       runTest "fetchGit passes over __final when it refuses an unknown name" $
         assertEvalError "fetchGit-final" "builtins.fetchGit { url = \"https://example.org/r.git\"; __final = true; fetchGitFinalZ = 1; }" "input attribute 'fetchGitFinalZ' not supported by scheme 'git'",
       runTest "fetchGit refuses a git attribute it does not implement" $
-        assertEvalError "fetchGit-lfs" "builtins.fetchGit { url = \"https://example.org/r.git\"; lfs = true; }" "builtins.fetchGit: nova-nix does not implement the git attribute 'lfs'",
+        assertEvalError "fetchGit-lfs" "builtins.fetchGit { url = \"https://example.org/r.git\"; lfs = true; }" "nova-nix does not implement the git attribute 'lfs' of 'git+https://example.org/r.git?exportIgnore=1&lfs=1'"
+          `andThen` assertEvalError "fetchGit-lfs-off" "builtins.fetchGit { url = \"https://example.org/r.git\"; lfs = false; narHash = \"x\"; }" "hash 'x' is not SRI",
       -- The input is read from the attributes fetchTree collects, with
       -- the exportIgnore fetchGit adds, as the git scheme reads one
       -- (fetchers.cc, git.cc at 2.36.0).
@@ -12821,6 +12828,160 @@ testFetchGitSubmodules = do
   maybe (unsetEnv "XDG_CACHE_HOME") (setEnv "XDG_CACHE_HOME") savedCacheHome
   forM_ [tmpStore, scenarios, cacheHome] forceRemoveIfExists
   pure results
+
+-- | The pages a forge serves a repository's commits and archives at, and
+-- what each page that is asked for a commit says.
+testForgeRules :: IO [Bool]
+testForgeRules = do
+  putStrLn "eval/forge-rules"
+  let hex = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+      other = "ce013625030ba8dba906f756967f9e9ca394464a"
+      commitOf = Hash.hexToBytes >=> Forge.commitFromDigest
+      commit = commitOf (TE.decodeUtf8 hex)
+      gitHub = Forge.ForgeRepository Forge.GitHub "github.com" "owner" "repo"
+      gitHubAt = gitHub {Forge.frHost = "git.example"}
+      gitLab = Forge.ForgeRepository Forge.GitLab "gitlab.com" "owner" "repo"
+      sourceHut = Forge.ForgeRepository Forge.SourceHut "git.sr.ht" "~owner" "repo"
+      archive repository = Forge.archiveUrl repository <$> commit
+      -- What a ref names as the pages given say, any other being empty,
+      -- and the pages read, in order.
+      asked repository ref pages = fmap reverse (runState (Forge.refCommit (pageOf pages) "the input" repository ref) [])
+      pageOf :: [(BS.ByteString, BS.ByteString)] -> BS.ByteString -> State [BS.ByteString] BS.ByteString
+      pageOf pages page = fromMaybe "" (lookup page pages) <$ modify' (page :)
+      refs = other <> "\trefs/heads/feature\n" <> hex <> "\trefs/heads/main\n" <> other <> "\trefs/tags/v1\n"
+      refsPage = "https://git.sr.ht/~owner/repo/info/refs"
+      headPage = "https://git.sr.ht/~owner/repo/HEAD"
+      gitHubPage = "https://api.github.com/repos/owner/repo/commits/main"
+      gitLabPage = "https://gitlab.com/api/v4/projects/owner%2Frepo/repository/commits?ref_name=main"
+      found = maybe (Left "not a commit") Right . commitOf
+  sequence
+    [ runTest "a forge serves the archive of a commit at a page of its own, a GitHub at another host and a GitLab through its API" $
+        assertEqual
+          "archives"
+          ( map
+              Just
+              [ "https://github.com/owner/repo/archive/" <> hex <> ".tar.gz",
+                "https://git.example/api/v3/repos/owner/repo/tarball/" <> hex,
+                "https://gitlab.com/api/v4/projects/owner%2Frepo/repository/archive.tar.gz?sha=" <> hex,
+                "https://git.sr.ht/~owner/repo/archive/" <> hex <> ".tar.gz"
+              ]
+          )
+          (map archive [gitHub, gitHubAt, gitLab, sourceHut]),
+      runTest "the owner of a GitLab repository below a group's subgroup is spelled with a slash or with it escaped" $
+        assertEqual
+          "archives"
+          (replicate 2 (Just ("https://gitlab.com/api/v4/projects/group%2Fbelow%2Frepo/repository/archive.tar.gz?sha=" <> hex)))
+          [archive gitLab {Forge.frOwner = owner} | owner <- ["group/below", "group%2Fbelow"]],
+      runTest "the commit a ref names is asked of GitHub and GitLab in one page, and of SourceHut in its list of refs, after its HEAD where the ref is HEAD" $
+        assertEqual
+          "commits and pages"
+          [ (found (TE.decodeUtf8 hex), [gitHubPage]),
+            (found (TE.decodeUtf8 hex), ["https://git.example/api/v3/repos/owner/repo/commits/main"]),
+            (found (TE.decodeUtf8 hex), [gitLabPage]),
+            (found (TE.decodeUtf8 hex), [refsPage]),
+            (found (TE.decodeUtf8 other), [refsPage]),
+            (found (TE.decodeUtf8 hex), [headPage, refsPage])
+          ]
+          [ asked gitHub "main" [(gitHubPage, "{\"sha\":\"" <> hex <> "\",\"commit\":{}}")],
+            asked gitHubAt "main" [("https://git.example/api/v3/repos/owner/repo/commits/main", "{\"sha\":\"" <> hex <> "\"}")],
+            asked gitLab "main" [(gitLabPage, "[{\"id\":\"" <> hex <> "\"},{\"id\":\"" <> other <> "\"}]")],
+            asked sourceHut "main" [(refsPage, refs)],
+            asked sourceHut "v1" [(refsPage, refs)],
+            asked sourceHut "HEAD" [(headPage, "ref: refs/heads/main\n"), (refsPage, refs)]
+          ],
+      runTest "a ref is escaped in a page's URL, but for a slash, so it is one ref whatever it holds" $
+        assertEqual
+          "pages"
+          [ ["https://api.github.com/repos/owner/repo/commits/feature/a%23b%3Fc%25"],
+            ["https://gitlab.com/api/v4/projects/owner%2Frepo/repository/commits?ref_name=feature/a%26b%2Bc"]
+          ]
+          [snd (asked gitHub "feature/a#b?c%" []), snd (asked gitLab "feature/a&b+c" [])],
+      runTest "a page that names no commit is refused with what the forge failed to say" $
+        assertEqual
+          "refusals"
+          [ Left "Unexpected response received from GitHub",
+            Left "Unexpected response received from GitHub",
+            Left "Unexpected response received from GitHub",
+            Left "No commits returned by GitLab API -- does the git ref really exist?",
+            Left "Unexpected response received from GitLab: {\"error\":\"x\"}",
+            Left "in 'the input', couldn't find ref 'gone'",
+            Left "in 'the input', couldn't resolve HEAD ref 'HEAD'"
+          ]
+          [ fst (asked gitHub "main" [(gitHubPage, "{\"message\":\"Not Found\"}")]),
+            fst (asked gitHub "main" [(gitHubPage, "{\"sha\":\"../../elsewhere\"}")]),
+            fst (asked gitHub "main" [(gitHubPage, "<html>")]),
+            fst (asked gitLab "main" [(gitLabPage, "[]")]),
+            fst (asked gitLab "main" [(gitLabPage, "{\"error\":\"x\"}")]),
+            fst (asked sourceHut "gone" [(refsPage, refs)]),
+            fst (asked sourceHut "HEAD" [])
+          ]
+    ]
+
+-- | A forge's flake, fetched with no network from what the download cache
+-- and the store hold: the page that names its default branch's commit, and
+-- the tree of that commit's archive.  The host is one no resolver answers
+-- for, so a download is a failure.
+testForgeFlakeIO :: IO [Bool]
+testForgeFlakeIO = do
+  putStrLn "eval/forge-flake"
+  tmpBase <- getTemporaryDirectory
+  now <- floor <$> getPOSIXTime
+  let root = tmpBase </> "nova-nix-test-forge-flake"
+      storeDir = StoreDir (root </> "store")
+      commit = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391" :: Text
+      api = "https://forge.invalid/api/v3/repos/owner/repo/"
+      treeDigest = sha256Digest "the tree"
+      pathOf method digest = either (fail . show) pure (makeFixedOutputPath "source" "sha256" method digest)
+      sri digest = "sha256-" <> B64.encode digest
+      escaped = T.replace "=" "%3D" . T.replace "/" "%2F" . T.replace "+" "%2B"
+      flake suffix = "flake:github:owner/repo" <> suffix <> "host=forge.invalid"
+  forceRemoveIfExists root
+  createDirectoryIfMissing True (unStoreDir storeDir)
+  tree <- pathOf NarIngestion treeDigest
+  createDirectoryIfMissing True (storePathToFilePath storeDir tree)
+  -- What an entry gives, with the store holding the paths given and the
+  -- cache what the entries given say.
+  let fetched = answered unrestrictedPolicy ("toString " <>)
+      answered policy reading name held entries source = do
+        let cache = DownloadCache (root </> name) 3600
+        recorded <- traverse (uncurry (recordEntry cache)) entries
+        (ops, _) <- fakeRealiseStore (`elem` held) Nothing
+        st <- newEvalStateWith testLogger policy {epExperimentalFeatures = parseFeatures "flakes"} [] (readOnlyOver ops) storeDir root
+        answer <- evalTracedIn st {esTransferPolicy = defaultTransferPolicy {tpAttempts = 1}, esDownloadCache = pure (Just cache)} root (reading ("(builtins.findFile [ { prefix = \"p\"; path = \"" <> source <> "\"; } ] \"p\")"))
+        pure (sequence_ recorded, either (Left . failureMessage) Right answer)
+      page contents = do
+        path <- pathOf FlatIngestion (sha256Digest contents)
+        BS.writeFile (storePathToFilePath storeDir path) contents
+        pure (path, \url -> (FileKey url "source", Entry now Nothing (sha256Digest contents)))
+      -- Stored so long ago that no @tarball-ttl@ keeps it.
+      archive = (TarballKey (api <> "tarball/" <> commit), Entry 0 Nothing treeDigest)
+      isTree = Right (mkStr (storePathToText defaultStoreDir tree))
+      refusedWith expected = either (\message -> if expected `T.isInfixOf` message then Pass else Fail message) (Fail . T.pack . show)
+  sequence
+    [ runTestM "a forge's flake with no revision is the tree of the commit its page names, and neither is asked for again while it is held" $ do
+        (pagePath, asked) <- page (TE.encodeUtf8 ("{\"sha\":\"" <> commit <> "\"}"))
+        (recorded, answer) <- fetched "default" [tree, pagePath] [asked (api <> "commits/HEAD"), archive] (flake "?")
+        pure (assertEqual "path" isTree (either (Left . T.pack . displayException) (const answer) recorded)),
+      runTestM "a page that names no commit is refused, whatever is held" $ do
+        (pagePath, asked) <- page "{\"sha\":\"main\"}"
+        (_, answer) <- fetched "no-commit" [tree, pagePath] [asked (api <> "commits/HEAD"), archive] (flake "?")
+        pure (refusedWith "Unexpected response received from GitHub" answer),
+      runTestM "a commit's archive is held to the flake's narHash" $ do
+        (_, answer) <- fetched "pinned" [tree] [archive] (flake ("/" <> commit <> "?narHash=" <> escaped (sri (sha256Digest "another tree")) <> "&"))
+        pure (refusedWith ("expected '" <> sri (sha256Digest "another tree") <> "' but got '" <> sri treeDigest <> "'") answer),
+      runTestM "a tree the store holds under the flake's narHash is taken with no download" $ do
+        (_, answer) <- fetched "held" [tree] [] (flake ("?narHash=" <> escaped (sri treeDigest) <> "&"))
+        pure (assertEqual "path" isTree answer),
+      runTestM "a SourceHut flake that names no ref is named with HEAD in the refusal of its commit" $ do
+        (pagePath, asked) <- page ""
+        (_, answer) <- fetched "head" [pagePath] [asked "https://forge.invalid/~owner/repo/HEAD"] "flake:sourcehut:~owner/repo?host=forge.invalid"
+        pure (refusedWith "in 'sourcehut:~owner/repo/HEAD?host=forge.invalid', couldn't resolve HEAD ref 'HEAD'" answer),
+      runTestM "a forge's tree is read under restrict-eval, as every fetched one is" $ do
+        BS.writeFile (storePathToFilePath storeDir tree </> "file") "read\n"
+        (_, answer) <- answered restrictedPolicy (\found -> "builtins.readFile (" <> found <> " + \"/file\")") "restricted" [tree] [archive] (flake ("/" <> commit <> "?"))
+        pure (assertEqual "contents" (Right (mkStr "read\n")) answer)
+    ]
+    <* forceRemoveIfExists root
 
 -- | What a commit's @.gitmodules@ and its tree say of its submodules, and
 -- the URL each is fetched from, as upstream's git library has each.

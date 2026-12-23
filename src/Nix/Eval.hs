@@ -84,6 +84,10 @@ module Nix.Eval
     -- * Failing with a refusal
     throwRefusal,
 
+    -- * Fetching an input
+    fetchGitInputPath,
+    heldPinnedPath,
+
     -- * Fetcher transport validation (pure, exported for tests)
     checkGitUrl,
     checkGitRef,
@@ -4849,6 +4853,15 @@ fetchGit given input = do
         else throwEvalError ("in pure evaluation mode, 'fetchGit' doesn't fetch unlocked input '" <> shown <> "'")
   checkUri =<< inputUrlText input
   inputStep (`refuseFinalInput` input)
+  (args, tree, fields) <- fetchGitInputTree given input
+  fetchGitResult (fgaSubmodules args) tree (givenFacts args tree fields)
+
+-- | The fetch of a git input, once it is one that may be fetched: what it
+-- asked for, the tree it named and the facts about it.  A name the caller
+-- gave of the attributes, listed first, that nova-nix does not implement
+-- is refused, unless it is a flag that is off.
+fetchGitInputTree :: (MonadEval m) => [Text] -> Input -> m (FetchGitArgs, FetchedTree, FetchCache)
+fetchGitInputTree given input = do
   shown <- inputUrlText input
   rev <- addErrorTrace (fetchingInput shown) (inputFeatureAttr inputRev input >>= traverse (either throwEvalError pure . checkGitRev))
   -- Upstream has no rule for whether a repository's export-ignore
@@ -4857,11 +4870,17 @@ fetchGit given input = do
   submodules <- inputAttr (maybeBoolAttr "submodules") input
   when (exportIgnore == Just True && submodules == Just True) $
     addErrorTrace (fetchingInput shown) (throwEvalError "exportIgnore and submodules are not supported together yet")
-  case filter (`notElem` fetchGitSupportedAttrs) given of
-    unimplemented : _ -> throwEvalError ("builtins.fetchGit: nova-nix does not implement the git attribute '" <> unimplemented <> "'")
+  case filter (\name -> name `notElem` fetchGitSupportedAttrs && Map.lookup name (inputAttrs input) /= Just (AttrBool False)) given of
+    unimplemented : _ -> throwEvalError ("nova-nix does not implement the git attribute '" <> unimplemented <> "' of '" <> shown <> "'")
     [] -> pure ()
   narHash <- addErrorTrace (fetchingInput shown) (inputFeatureAttr inputNarHash input >>= traverse (decodedText "builtins.fetchGit"))
-  fetchGitArgs rev narHash input >>= fetchGitRevision shown
+  args <- fetchGitArgs rev narHash input
+  (fields, tree) <- fetchGitRevision shown args
+  pure (args, tree, fields)
+
+-- | The store path of a git input's tree, fetched as a flake input is.
+fetchGitInputPath :: (MonadEval m) => Input -> m Text
+fetchGitInputPath input = (\(_, _, fields) -> fcStorePath fields) <$> fetchGitInputTree (filter (/= "type") (Map.keys (inputAttrs input))) input
 
 -- | What an input's attributes give under a reader of them.
 inputAttr :: (MonadEval m) => (Attrs -> Checked a) -> Input -> m a
@@ -4927,16 +4946,13 @@ fetchGitArgs rev narHash input = do
     text = decodedText "builtins.fetchGit"
 
 -- | Fetch one revision of the input named first into the store, or its
--- work tree; returns upstream's @fetchGit@ attrset (@outPath@, @rev@,
--- @shortRev@, @revCount@, @submodules@, @lastModified@,
--- @lastModifiedDate@, @narHash@, and @dirtyRev@ and @dirtyShortRev@ for a
--- dirty work tree).  The URL's transport and @ref@ are validated before they
--- reach git ('checkGitUrl', 'checkGitRef'), and @rev@ reaches it as the
--- hex of its digest ('checkGitRev'); neither of the last two may lead
--- with @-@.  What fails as the tree is fetched does so under upstream's
--- line naming the input ('fetchingInput').  A @lastModified@ and
--- @revCount@ the input gives are handed back as 'givenFacts' says.
-fetchGitRevision :: (MonadEval m) => Text -> FetchGitArgs -> m NixValue
+-- work tree; returns the facts about it and what it read.  The URL's
+-- transport and @ref@ are validated before they reach git ('checkGitUrl',
+-- 'checkGitRef'), and @rev@ reaches it as the hex of its digest
+-- ('checkGitRev'); neither of the last two may lead with @-@.  What fails
+-- as the tree is fetched does so under upstream's line naming the input
+-- ('fetchingInput').
+fetchGitRevision :: (MonadEval m) => Text -> FetchGitArgs -> m (FetchCache, FetchedTree)
 fetchGitRevision shown args = do
   (fields, tree) <- addErrorTrace (fetchingInput shown) $
     case (,) <$> checkGitUrl (fgaUrl args) <*> traverse checkGitRef (fgaRef args) of
@@ -4972,7 +4988,7 @@ fetchGitRevision shown args = do
     let produced = "sha256-" <> fcNarHash fields
      in unless (produced == declared) $
           throwEvalError ("NAR hash mismatch in input '" <> shown <> "', expected '" <> produced <> "' but got '" <> declared <> "'")
-  fetchGitResult (fgaSubmodules args) tree (givenFacts args tree fields)
+  pure (fields, tree)
 
 -- | Where a fetch reads its tree from ('treeSource').
 data TreeSource

@@ -129,7 +129,7 @@ import qualified System.Process as Proc
 import System.Timeout (timeout)
 import Test.Builder (startWaitMicros, waitUntil, waitUntilWithin)
 import Test.DaemonStore (plantPath, rootPath, withRefusingDaemon)
-import Test.Harness (TestResult (..), allFailures, andThen, assertEqual, assertLeft, assertRight, bytesText, canonicalAs, envSpelling, evalAndBuild, evalNixIOStore, exitedReason, fetchedStorePath, fileUrlAt, fileUrlOf, forceRemoveIfExists, genJson, hostToolsAttrs, makeGitFixture, nixQuotedPath, profileFixture, runTest, runTestM, selfHoldingDerivation, selfHoldingPrinted, selfHoldingPrintedStrict, signedTestNarInfo, symlinksAvailable, tarDir, tarFile, testLogger, throwawayKey, trustPe, urlPathOf, whileUnreadable, withDerivationFixtures, withTestShell)
+import Test.Harness (TestResult (..), allFailures, andThen, assertEqual, assertLeft, assertRight, bytesText, canonicalAs, envSpelling, evalAndBuild, evalNixIOStore, exitedReason, fetchedStorePath, fileUrlAt, fileUrlOf, fixtureGit, forceRemoveIfExists, genJson, hostToolsAttrs, makeGitFixture, nixQuotedPath, profileFixture, runTest, runTestM, selfHoldingDerivation, selfHoldingPrinted, selfHoldingPrintedStrict, signedTestNarInfo, symlinksAvailable, tarDir, tarFile, testLogger, throwawayKey, trustPe, urlPathOf, whileUnreadable, withDerivationFixtures, withTestShell)
 import qualified Test.QuickCheck as QC
 import Test.SearchPath (hostEntries)
 import Text.Read (readMaybe)
@@ -6457,6 +6457,7 @@ testSearchPathFetchCLI = do
       zeroPin = "?narHash=sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D"
       plain = root </> "plain.txt"
       nothere = root </> "nothere"
+      repository = root </> "repository"
       target = root </> "tgt"
       lookupNope = ["-I", "p=flake:nope", "--expr", "<p>"]
       cannotFindNope = "error: cannot find flake 'flake:nope' in the flake registries"
@@ -6470,6 +6471,11 @@ testSearchPathFetchCLI = do
         createDirectoryIfMissing True (root </> "realdir")
         createDirectoryIfMissing True (root </> "nch")
         BS.writeFile plain "hello\n"
+        _ <- makeGitFixture repository [("g.txt", "committed\n")]
+        _ <- fixtureGit repository ["checkout", "--quiet", "-b", "other"]
+        BS.writeFile (repository </> "g.txt") "on the other branch\n"
+        _ <- fixtureGit repository ["commit", "--quiet", "--all", "-m", "other"]
+        _ <- fixtureGit repository ["checkout", "--quiet", "-"]
         BS.writeFile (target </> "who.txt") "tw\n"
         BS.writeFile (root </> "realdir" </> "garbage.json") "garbage"
         BS.writeFile (root </> "garbage.json") "garbage"
@@ -6500,7 +6506,8 @@ testSearchPathFetchCLI = do
               [ entry "probe" (pathTo fx),
                 entry "probe-tar" (tarballTo (fileUrl archive)),
                 entry "probe-host" (tarballTo (localhostUrl archive)),
-                entry "probe-gh" "{\"type\": \"github\", \"owner\": \"NixOS\", \"repo\": \"nixpkgs\"}",
+                entry "probe-hg" "{\"type\": \"hg\", \"url\": \"https://nova-nix.invalid/repo\"}",
+                entry "probe-git" ("{\"type\": \"git\", \"url\": " <> nixQuotedPath (fileUrl repository) <> "}"),
                 entry "probe-named" ("{\"type\": \"tarball\", \"url\": " <> nixQuotedPath (fileUrl archive) <> ", \"name\": \"foo\"}")
               ]
           )
@@ -6538,7 +6545,9 @@ testSearchPathFetchCLI = do
             "a tarball flake whose file URL names a host is refused as the URL parser refuses it"
             (readThrough "probe-host" "f")
             (ExitFailure 1, [], ["error: file:// URL '" <> localhostUrl archive <> "' has unexpected authority 'localhost'"]),
-          expectRun "a flake nova-nix does not fetch is refused, naming the entry as written and the flake" ["-I", "p=flake:probe-gh", "--expr", "<p>"] (ExitFailure 1, [], ["error: search path entry 'flake:probe-gh' names the flake 'github:NixOS/nixpkgs', which nova-nix does not fetch"]),
+          expectRun "a flake nova-nix does not fetch is refused, naming the entry as written and the flake" ["-I", "p=flake:probe-hg", "--expr", "<p>"] (ExitFailure 1, [], ["error: search path entry 'flake:probe-hg' names the flake 'hg+https://nova-nix.invalid/repo', which nova-nix does not fetch"]),
+          prints "a flake a registry maps to a Git repository is fetched" (readThrough "probe-git" "g.txt") "\"committed\\n\"",
+          prints "a flake reference's branch is the one a Git repository is fetched at" (readThrough "probe-git/other" "g.txt") "\"on the other branch\\n\"",
           expectRun "a flake reference's branch is set on what the registry maps it to, as upstream sets it" ["-I", "p=flake:probe/main", "--expr", "<p>"] (ExitFailure 1, [], ["error: don't know how to set branch/tag name of input '" <> pathUrl fx <> "' to 'main'"]),
           expectRunWith
             "a registry that does not parse is warned of with nlohmann's text, and holds nothing"
