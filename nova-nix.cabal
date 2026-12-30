@@ -233,6 +233,7 @@ library
     Nix.Flake.Lock.Walk
     Nix.Flake.Lock.Write
     Nix.Flake.Look
+    Nix.Flake.Metadata
     Nix.Flake.Open
     Nix.Flake.Check
     Nix.Flake.Check.Build
@@ -814,6 +815,7 @@ test-suite nova-nix-test
     Test.FlakeInstallable
     Test.FlakeLock
     Test.FlakeLocking
+    Test.FlakeMetadata
     Test.FlakeSettings
     Test.FlakeTarget
     Test.FlakeBuild
