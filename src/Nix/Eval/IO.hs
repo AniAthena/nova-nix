@@ -1174,7 +1174,7 @@ settledInput shown input digest found = do
       settled <- inputFeatureAttr inputRev found
       for_ asked $ \rev -> unless (settled == Just rev) $ do
         named <- inputUrlText (withNarHash found digest)
-        throwEvalError ("'rev' attribute mismatch in input '" <> named <> "', expected " <> bytesToHexText (snd rev))
+        throwOutside ("'rev' attribute mismatch in input '" <> named <> "', expected " <> bytesToHexText (snd rev))
       pure found
   where
     hashed = inputScheme input `elem` [Just SchemeTarball, Just SchemeFile]
@@ -1205,8 +1205,8 @@ schemeTree shown input = case inputScheme input of
   Just SchemeTarball -> fetching (tarballTree shown input)
   Just SchemeFile -> fetching (fileTree shown input)
   Just SchemeGit -> fetching (fetchGitTree input >>= settled)
-  Just SchemeMercurial -> fetching (throwEvalError "nova-nix does not fetch Mercurial repositories")
-  Just SchemeIndirect -> fetching (throwEvalError ("'" <> shown <> "' is an indirect flake reference, but registry lookups are not allowed"))
+  Just SchemeMercurial -> fetching (throwOutside "nova-nix does not fetch Mercurial repositories")
+  Just SchemeIndirect -> fetching (throwOutside ("'" <> shown <> "' is an indirect flake reference, but registry lookups are not allowed"))
   _ -> fetching (maybe unsupported (`forgeTree` input) (forgeRepository input) >>= settled)
   where
     fetching = addErrorTrace (fetchingInput shown)
@@ -1216,7 +1216,7 @@ schemeTree shown input = case inputScheme input of
       -- What the fetch could not count is no more known of a final input than
       -- what it could.
       pure fetched {fetchedInput = known, fetchedUncounted = if final then Nothing else fetchedUncounted fetched}
-    unsupported = throwEvalError ("cannot fetch unsupported input '" <> attrsJsonText (inputAttrs input) <> "'")
+    unsupported = throwOutside ("cannot fetch unsupported input '" <> attrsJsonText (inputAttrs input) <> "'")
 
 -- | The tree of a @path@ input: what is at the path, made canonical
 -- lexically before anything is read, as it is, a symlink as a symlink, past
@@ -1246,13 +1246,13 @@ pathTree shown input = do
 pathSource :: Text -> Input -> EvalIO (Input, NAR.NarEntry)
 pathSource shown input = do
   declared <- inputAttr (strAttr "path") input
-  path <- canonPathValue <$> either (const (throwEvalError ("cannot fetch input '" <> shown <> "': its path has no UTF-8 reading"))) pure (TE.decodeUtf8' declared)
-  unless (isAbsolutePath currentHost path) $ throwEvalError ("cannot fetch input '" <> shown <> "' because it uses a relative path")
+  path <- canonPathValue <$> either (const (throwOutside ("cannot fetch input '" <> shown <> "': its path has no UTF-8 reading"))) pure (TE.decodeUtf8' declared)
+  unless (isAbsolutePath currentHost path) $ throwOutside ("cannot fetch input '" <> shown <> "' because it uses a relative path")
   stored <- case SP.parseStorePath SP.defaultStoreDir path of
     Just sp | SP.spName sp == "source" -> storePathHeld sp
     _ -> pure False
   file <- if stored then evalStoreTextPath path else pure (T.unpack path)
-  wrapIO (try (statSource file)) >>= either (throwEvalError . openingFileMessage path) pure
+  wrapIO (try (statSource file)) >>= either (throwOutside . openingFileMessage path) pure
   given <- inputAttr (maybeIntAttr "lastModified") input
   modified <- case given of
     Just time -> pure time
@@ -1298,7 +1298,7 @@ tarballTree shown input = do
     immutableTarball link = do
       named <- inputStep (\ctx -> parseUrl Strict (TE.encodeUtf8 link) >>= inputFromUrl ctx RequireTree)
       unless (inputScheme named == Just SchemeTarball) $
-        throwEvalError "tarball 'Link' headers that redirect to non-tarball URLs are not supported"
+        throwOutside "tarball 'Link' headers that redirect to non-tarball URLs are not supported"
       pure named
     dated downloaded
       | downloadedModified downloaded == 0 = id
@@ -1310,7 +1310,7 @@ fileTree :: Text -> Input -> EvalIO FetchedInput
 fileTree shown input = do
   url <- bytesToTextLossy <$> inputAttr (strAttr "url") input
   name <- storeName input
-  bytes <- fetchAllowedFile Nothing (void . settled) url name heldToNothing >>= either throwEvalError readFileBytes
+  bytes <- fetchAllowedFile Nothing (void . settled) url name heldToNothing >>= either throwOutside readFileBytes
   known <- settled bytes
   fetchedAs known <$> storeFetched name (regularFile bytes)
   where
@@ -1353,12 +1353,12 @@ forgeCommit :: Maybe Credential -> ForgeRepository -> Input -> EvalIO Commit
 forgeCommit credential repository input =
   inputFeatureAttr inputRev input >>= maybe asked (given . snd)
   where
-    given = maybe (throwEvalError "a forge's revision is a SHA-1") pure . commitFromDigest
+    given = maybe (throwOutside "a forge's revision is a SHA-1") pure . commitFromDigest
     asked = do
       ref <- fromMaybe (TE.encodeUtf8 defaultFetchRef) <$> inputAttr (maybeStrAttr "ref") input
       shown <- inputUrlText input {inputAttrs = Map.insert "ref" (AttrString ref) (inputAttrs input)}
-      refCommit readPage shown repository ref >>= either throwEvalError pure
-    readPage url = fetchAllowedFile credential heldToNothing (bytesToTextLossy url) "source" heldToNothing >>= either throwEvalError readFileBytes
+      refCommit readPage shown repository ref >>= either throwOutside pure
+    readPage url = fetchAllowedFile credential heldToNothing (bytesToTextLossy url) "source" heldToNothing >>= either throwOutside readFileBytes
 
 -- | The entries of every flake registry the session names
 -- ('sessionFlakeRegistries'), in their order, each read once a session, as
@@ -1395,7 +1395,7 @@ flakeRegistries = do
       -- not there.
       maybe (pure []) (wrapIO . OP.decodeFS >=> entriesIn ctx path) found
     registryEntries ctx (RegistryUrl url) =
-      fetchUrlBytes url >>= either throwEvalError (withWarnings . readRegistry ctx url)
+      fetchUrlBytes url >>= either throwOutside (withWarnings . readRegistry ctx url)
     -- Upstream's pathExists, an lstat, then its read of a source file
     -- ('readRegularFile').
     entriesIn ctx path file = do
@@ -1403,7 +1403,7 @@ flakeRegistries = do
       wrapIO (try (statSource file)) >>= \case
         Left failure
           | absentPath failure -> pure []
-          | otherwise -> throwEvalError (sourceErrorMessage StatPath path failure)
+          | otherwise -> throwOutside (sourceErrorMessage StatPath path failure)
         Right () ->
           wrapIO (try (readRegularFile file)) >>= \case
             Left failure -> cannotRead (sourceErrorMessage ReadFile path failure)
@@ -2103,7 +2103,7 @@ instance MonadEval EvalIO where
   registryFlake use ref = do
     registries <- flakeRegistries
     ctx <- flakeInputContext
-    either throwEvalError pure (lookupInRegistries ctx use registries ref)
+    either throwOutside pure (lookupInRegistries ctx use registries ref)
 
   flakeValue = getFlake
 

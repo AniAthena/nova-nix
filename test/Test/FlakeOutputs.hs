@@ -642,6 +642,12 @@ testFlakeShow = do
       endsLegacy "and one of them of another type than it has to be" "(derivation { name = \"d\"; system = \"none-none\"; builder = \"/none\"; __structuredAttrs = true; allowSubstitutes = 1; }).drvPath" ("Expected JSON value to be of type 'boolean'" `T.isPrefixOf`),
       endsLegacy "and a string that JSON cannot hold" "builtins.toJSON (builtins.substring 0 1 \"\233\")" (== "builtins.toJSON: invalid UTF-8 in string"),
       lists wholly "but a variable that nothing binds in a file is the expression's mistake" "{ legacyPackages.x86_64-linux = { a = import (builtins.toFile \"unbound.nix\" \"unboundInFlakeOutputs\"); c = x; }; }" ["`---legacyPackages", "    `---x86_64-linux", "        `---c: package 'x'"],
+      endsLegacy "and a tarball that is not there" "builtins.fetchTarball { url = \"file:///nova-nix-absent.tar.gz\"; sha256 = \"sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\"; }" ("nova-nix-absent" `T.isInfixOf`),
+      endsLegacy "and a repository that is not there" "builtins.fetchGit { url = \"file:///nova-nix-absent\"; ref = \"main\"; }" ("nova-nix-absent" `T.isInfixOf`),
+      endsLegacy "and a hash that does not parse" "builtins.convertHash { hash = \"sha256-A\"; toHashFormat = \"base16\"; }" ("invalid SRI hash 'A'" `T.isPrefixOf`),
+      endsLegacy "and an algorithm there is none of" "builtins.hashString \"none\" \"\"" ("unknown hash algorithm 'none'" `T.isPrefixOf`),
+      endsLegacy "and an experimental feature that is off" "(derivation { name = \"d\"; system = \"none-none\"; builder = \"/none\"; outputHash = \"\"; outputHashMode = \"git\"; }).drvPath" ("experimental Nix feature 'git-hashing' is disabled" `T.isPrefixOf`),
+      lists wholly "but a mode of hashing there is none of is the expression's mistake" "{ legacyPackages.x86_64-linux = { a = (derivation { name = \"d\"; system = \"none-none\"; builder = \"/none\"; outputHash = \"\"; outputHashMode = \"none\"; }).drvPath; c = x; }; }" ["`---legacyPackages", "    `---x86_64-linux", "        `---c: package 'x'"],
       endsLegacy "and calls too deep" "let f = n: f n + 1; in f 0" (== "stack overflow; max-call-depth exceeded"),
       runTestM "and a path the policy forbids" $ do
         shown <- linesOf (Showing purePolicy (ShowOptions (Systems system LocalSystem) ShowLegacyPackages)) (legacyOf "builtins.readFile /nova-nix-forbidden")

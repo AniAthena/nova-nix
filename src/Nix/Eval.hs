@@ -4418,7 +4418,7 @@ pathBelow dir below = do
 parseFlakeEntry :: (MonadEval m) => BS.ByteString -> m FlakeRef
 parseFlakeEntry ref = do
   policy <- evalPolicy
-  either throwEvalError pure (requireFeature flakesFeature (epExperimentalFeatures policy))
+  either throwOutside pure (requireFeature flakesFeature (epExperimentalFeatures policy))
   inputStep (\ctx -> parseFlakeRef ctx AllowFile ref)
 
 -- | The part of a looked-up name below a search path prefix that names
@@ -4567,7 +4567,7 @@ inputStep step = do
   policy <- evalPolicy
   let (result, warnings) = runChecked (step (InputContext (epExperimentalFeatures policy) hostPathRules (epForgeArchives policy)))
   mapM_ warnMessage warnings
-  either throwEvalError pure result
+  either throwOutside pure result
 
 -- ---------------------------------------------------------------------------
 -- Builtin implementations - network fetchers
@@ -4860,7 +4860,7 @@ collectTreeArgument who readUrl collected symbol entry
         other
           | name == "publicKeys" -> do
               policy <- evalPolicy
-              either throwEvalError pure (requireFeature verifiedFetchesFeature (epExperimentalFeatures policy))
+              either throwOutside pure (requireFeature verifiedFetchesFeature (epExperimentalFeatures policy))
               AttrString . renderJson . fst <$> valueToJSON (pure other)
           | otherwise -> throwEvalError ("argument '" <> name <> "' to '" <> who <> "' is " <> typeName other <> " while a string, Boolean or integer is expected")
       pure (Map.insert name attr collected)
@@ -4955,7 +4955,7 @@ narHashMismatch shown expected got = "NAR hash mismatch in input '" <> shown <> 
 
 -- | Fail as a fetch failed, under the lines of context it carries.
 throwFetchFailure :: (MonadEval m) => FetchFailure -> m a
-throwFetchFailure (FetchFailure traces message) = foldr addErrorTrace (throwEvalError message) traces
+throwFetchFailure (FetchFailure traces message) = foldr addErrorTrace (throwOutside message) traces
 
 -- | What the set of a fetched tree has for the revision and the revision
 -- count of a tree that has none.
@@ -5048,15 +5048,15 @@ gitFetching = "fetching a Git repository"
 -- ('fetchGitRevision').
 fetchGitTree :: (MonadEval m) => Input -> m FetchedInput
 fetchGitTree input = do
-  rev <- inputFeatureAttr inputRev input >>= traverse (either throwEvalError pure . checkGitRev)
+  rev <- inputFeatureAttr inputRev input >>= traverse (either throwOutside pure . checkGitRev)
   -- Upstream has no rule for whether a repository's export-ignore
   -- entries reach into its submodules, so it refuses the two together.
   exportIgnore <- inputAttr (maybeBoolAttr "exportIgnore") input
   submodules <- inputAttr (maybeBoolAttr "submodules") input
   when (exportIgnore == Just True && submodules == Just True) $
-    throwEvalError "exportIgnore and submodules are not supported together yet"
+    throwOutside "exportIgnore and submodules are not supported together yet"
   case Map.keys (Map.filterWithKey asksUnimplemented (inputAttrs input)) of
-    unimplemented : _ -> throwEvalError ("nova-nix does not implement the git attribute '" <> unimplemented <> "'")
+    unimplemented : _ -> throwOutside ("nova-nix does not implement the git attribute '" <> unimplemented <> "'")
     [] -> pure ()
   -- The tree is held to the NAR hash once it is fetched; one that does not
   -- read is refused here, ahead of the name, as upstream refuses it.
@@ -5146,8 +5146,8 @@ data GitTree = GitTree
 -- digest ('checkGitRev'); neither of the last two may lead with @-@.
 fetchGitRevision :: (MonadEval m) => FetchGitArgs -> m GitTree
 fetchGitRevision args = do
-  url <- either throwEvalError pure (checkGitUrl (fgaUrl args))
-  givenRef <- either throwEvalError pure (traverse checkGitRef (fgaRef args))
+  url <- either throwOutside pure (checkGitUrl (fgaUrl args))
+  givenRef <- either throwOutside pure (traverse checkGitRef (fgaRef args))
   -- Only a pinned rev is cached: a bare ref means "whatever this
   -- branch points at now", which a note taken earlier cannot
   -- answer.
@@ -5420,13 +5420,13 @@ checkOutSubmodule :: (MonadEval m) => FetchGitArgs -> Maybe BS.ByteString -> Git
 checkOutSubmodule args base clone submodule = do
   url <- case submoduleUrl base (smUrl submodule) of
     Just resolved -> gitUrlAttribute hostPathRules resolved
-    Nothing -> throwEvalError ("resolving Git submodule URL '" <> bytesToTextLossy (smUrl submodule) <> "'")
+    Nothing -> throwOutside ("resolving Git submodule URL '" <> bytesToTextLossy (smUrl submodule) <> "'")
   input <- inputStep (`inputFromAttrs` submoduleAttrs url (maybe "HEAD" TE.encodeUtf8 (fgaRef args)) submodule)
   shown <- inputUrlText input
   addErrorTrace (fetchingInput shown) $ do
-    rev <- inputFeatureAttr inputRev input >>= traverse (either throwEvalError pure . checkGitRev)
+    rev <- inputFeatureAttr inputRev input >>= traverse (either throwOutside pure . checkGitRev)
     submoduleArgs <- fetchGitArgs rev input
-    checkedUrl <- either throwEvalError pure (checkGitUrl (fgaUrl submoduleArgs))
+    checkedUrl <- either throwOutside pure (checkGitUrl (fgaUrl submoduleArgs))
     submoduleRemote <- gitRemote hostPathRules checkedUrl
     place <- submodulePlace clone (smPath submodule)
     void (checkOutCommit submoduleArgs {fgaUrl = checkedUrl} defaultFetchRef submoduleRemote place)
@@ -5484,7 +5484,7 @@ submodulePlace clone path = do
           let entry = dir <> "/" <> name
           kind <- entryFileType entry listedType
           if kind == "directory" then pure entry else refused
-    refused = throwEvalError ("the checkout holds no empty directory at the path of the submodule '" <> bytesToTextLossy (pathBytes path) <> "'")
+    refused = throwOutside ("the checkout holds no empty directory at the path of the submodule '" <> bytesToTextLossy (pathBytes path) <> "'")
 
 -- | A work tree fetched as upstream's git scheme fetches one, from where
 -- it is: the files git tracks there as they are on disk, whatever its
@@ -5531,7 +5531,7 @@ heedDirtyTree :: (MonadEval m) => Text -> m ()
 heedDirtyTree path = do
   policy <- evalPolicy
   case epDirtyTrees policy of
-    RefuseDirtyTrees -> throwEvalError isDirty
+    RefuseDirtyTrees -> throwOutside isDirty
     WarnOfDirtyTrees -> warnMessage isDirty
     AllowDirtyTrees -> pure ()
   where
@@ -5548,7 +5548,7 @@ workTreeStatus :: (MonadEval m) => Text -> Maybe Text -> m (Bool, WorkTreeFiles)
 workTreeStatus path headRev = do
   -- git answers 1 where no key matches, and the defaults stand.
   listedSettings <- gitOutputUnless [1] site ["config", "-z", "--get-regexp", "^core\\.(autocrlf|filemode|symlinks|eol|safecrlf)$"] ""
-  settings <- either (throwEvalError . ("Git repository '" <>) . ((path <> "': ") <>)) pure (workTreeSettings listedSettings)
+  settings <- either (throwOutside . ("Git repository '" <>) . ((path <> "': ") <>)) pure (workTreeSettings listedSettings)
   entries <- indexEntries <$> gitOutput site ("ls-files" : indexListingOptions) ""
   headTree <- traverse (\commit -> treeEntries <$> gitOutput site ["ls-tree", "-r", "-z", "--full-tree", commit] "") headRev
   let files = [entry | entry <- entries, isRegularFile (ieMode entry), ieStage entry == 0]
@@ -5586,7 +5586,7 @@ compareIndexEntry path settings attributes entry = do
       let rules = cleaning (wsLines settings) (Map.findWithDefault unspecifiedAttributes (iePath entry) attributes)
       identless <- withoutIdent rules <$> workTreeFile path (iePath entry)
       when (refusesContent rules identless) $
-        throwEvalError ("getting working directory status: LF would be replaced by CRLF in '" <> bytesToTextLossy (pathBytes (iePath entry)) <> "' (libgit2 error code = 24)")
+        throwOutside ("getting working directory status: LF would be replaced by CRLF in '" <> bytesToTextLossy (pathBytes (iePath entry)) <> "' (libgit2 error code = 24)")
       pure $
         if asksIndexCarriageReturn rules identless
           then HangsOnIndexCr (ieObject entry) (storedAs (convertLineEndings rules True identless)) (storedAs (convertLineEndings rules False identless))
@@ -5606,8 +5606,8 @@ indexBlobsHoldingCr path objects = do
   result <- foldProgramOutput (gitProgram (workTreeSite path) args (BS.concat [object <> "\n" | object <- objects])) (blobAnswers objects) readBlobAnswers
   case (resultStatus result, blobsHoldingCr (resultOutput result)) of
     (0, Right holding) -> pure holding
-    (0, Left unread) -> throwEvalError ("git " <> T.unwords args <> " gave " <> unread)
-    _ -> throwEvalError (gitFailure args result)
+    (0, Left unread) -> throwOutside ("git " <> T.unwords args <> " gave " <> unread)
+    _ -> throwOutside (gitFailure args result)
   where
     args = ["cat-file", "--batch"]
 
@@ -5625,7 +5625,7 @@ workTreeHead path = do
   case resultStatus result of
     0 -> pure (Just (T.strip (TE.decodeUtf8Lenient (resultOutput result))))
     1 -> pure Nothing
-    _ -> throwEvalError (gitFailure args result)
+    _ -> throwOutside (gitFailure args result)
   where
     args = ["rev-parse", "--verify", "--quiet", "HEAD"]
 
@@ -5759,7 +5759,7 @@ gitOutputUnless silent site args input = do
   case resultStatus result of
     0 -> pure (resultOutput result)
     status | status `elem` silent -> pure BS.empty
-    _ -> throwEvalError (gitFailure args result)
+    _ -> throwOutside (gitFailure args result)
 
 -- | The text git writes at a site, a revision or a decimal, without the
 -- space around it.
@@ -6022,7 +6022,7 @@ fetchAsUpstream args ref remote site = do
       depthArgs = if fgaShallow args then ["--depth", "1"] else []
   result <- runGit site (["fetch", "--progress", "--force"] ++ depthArgs ++ ["--", url, fetchRef]) ""
   when (resultStatus result /= 0) $
-    throwEvalError ("Failed to fetch git repository '" <> url <> "'")
+    throwOutside ("Failed to fetch git repository '" <> url <> "'")
   pure $ case fgaRev args of
     Just pinned -> pinned
     Nothing
@@ -6076,7 +6076,7 @@ remoteHeadRef url = do
   case (resultStatus result, lsRemoteHead (resultOutput result)) of
     (0, Just target) -> case TE.decodeUtf8' target of
       Right named -> pure named
-      Left _ -> throwEvalError ("the HEAD of '" <> url <> "' names '" <> bytesToTextLossy target <> "', which is no UTF-8 and so no argument nova-nix can hand git")
+      Left _ -> throwOutside ("the HEAD of '" <> url <> "' names '" <> bytesToTextLossy target <> "', which is no UTF-8 and so no argument nova-nix can hand git")
     _ -> "master" <$ warnMessage ("could not read HEAD ref from repo at '" <> url <> "', using 'master'")
 
 -- | What the first line @git ls-remote --symref@ writes names, as its
@@ -6120,7 +6120,7 @@ removeGitMetadata = go
 decodeDecimal :: (MonadEval m) => Text -> Text -> m Integer
 decodeDecimal ctx t = case TR.decimal t of
   Right (n, rest) | T.null rest -> pure n
-  _ -> throwEvalError (ctx <> ": expected a decimal integer from git, got " <> t)
+  _ -> throwOutside (ctx <> ": expected a decimal integer from git, got " <> t)
 
 -- | @builtins.fetchurl@ once 'fetchRequest' has read and checked its
 -- argument: the path a pin names when the store holds it already; else
@@ -6135,7 +6135,7 @@ fetchUrlSimple url pin name = do
       -- against the whole download, which is never retried for a
       -- mismatch, before the bytes are stored at the canonical
       -- fixed-output path.
-      storePath <- fetchFileToStore url name ((\expected -> (expected, fetchHashMismatch url expected)) <$> pin) >>= either throwEvalError pure
+      storePath <- fetchFileToStore url name ((\expected -> (expected, fetchHashMismatch url expected)) <$> pin) >>= either throwOutside pure
       pure (storePathString storePath)
 
 -- | Upstream's early exit for a fetch or a @builtins.path@ a sha256 pins:
@@ -6712,28 +6712,32 @@ readStructuredEntry drvName fieldContext role key thunk fields
 
 -- | A fixed-output field read from its attribute's string.  The algorithm
 -- is read as upstream's derivation primitive reads it ('knownHashAlgo'),
--- and the mode with 'outputHashModeMethod', which refuses one it does not
--- take.
+-- and the mode with 'outputHashModeMethod'.  A mode that is none is the
+-- expression's mistake, where the other refusals are not.
 withFixedOutputField :: (MonadEval m) => Text -> FixedOutputField -> BS.ByteString -> DrvFields -> m DrvFields
 withFixedOutputField drvName field bytes fields = case field of
   OutputHashField -> pure fields {dfOutputHash = Just bytes}
   OutputHashAlgoField -> (\algo -> fields {dfOutputHashAlgo = algo}) <$> refusing (knownHashAlgo bytes)
-  OutputHashModeField -> (\method -> fields {dfOutputHashMode = Just method}) <$> refusing (outputHashModeMethod drvName bytes)
+  OutputHashModeField -> do
+    known <- refusing (outputHashModeMethod drvName bytes)
+    method <- maybe (throwEvalError ("invalid value '" <> bytesToTextLossy bytes <> "' for 'outputHashMode' attribute")) pure known
+    pure fields {dfOutputHashMode = Just method}
 
 -- | The method an @outputHashMode@ names, as upstream reads it: @nar@, and
 -- @recursive@ as its older name, hash a NAR, and @flat@ the file's bytes.
+-- A name upstream does not know has none.
 -- @text@ and @git@ are modes upstream knows too but needs the
 -- @dynamic-derivations@ and @git-hashing@ experimental features for, which
 -- nova-nix does not implement, so each is refused for its feature, @text@
 -- with the reason upstream gives, which names the derivation.
-outputHashModeMethod :: Text -> BS.ByteString -> Either Refusal FileIngestionMethod
+outputHashModeMethod :: Text -> BS.ByteString -> Either Refusal (Maybe FileIngestionMethod)
 outputHashModeMethod drvName mode = case mode of
-  "nar" -> Right NarIngestion
-  "recursive" -> Right NarIngestion
-  "flat" -> Right FlatIngestion
+  "nar" -> Right (Just NarIngestion)
+  "recursive" -> Right (Just NarIngestion)
+  "flat" -> Right (Just FlatIngestion)
   "text" -> Left (NeedsFeature dynamicDerivationsFeature (Just ("text-hashed derivation '" <> drvName <> "', outputHashMode = \"text\"")))
   "git" -> Left (NeedsFeature gitHashingFeature Nothing)
-  _ -> Left (Stated ("invalid value '" <> bytesToTextLossy mode <> "' for 'outputHashMode' attribute"))
+  _ -> Right Nothing
 
 -- | The algorithm a name names, as upstream's derivation primitive reads an
 -- output's: one of the four nova-nix hashes with, none for a name upstream
@@ -6903,13 +6907,13 @@ builtinHashFile algoVal pathArg = do
   bytes <- readFileBytes =<< realisePath "builtins.hashFile" =<< argValue pathArg
   pure (mkStr (digest bytes))
 
--- | Raise a 'Refusal' as the evaluation's error, in the words the
+-- | Raise a 'Refusal' as an error that is not the expression's, in the words the
 -- experimental features the configuration enables give it: upstream's when
 -- the feature it needs is off, and nova-nix's own when it is on.
 throwReadRefusal :: (MonadEval m) => Refusal -> m a
 throwReadRefusal refusal = do
   policy <- evalPolicy
-  throwEvalError (refusalText (epExperimentalFeatures policy) refusal)
+  throwOutside (refusalText (epExperimentalFeatures policy) refusal)
 
 -- | The value of an answer, or its refusal raised ('throwReadRefusal').
 refusing :: (MonadEval m) => Either Refusal a -> m a
@@ -6952,7 +6956,7 @@ builtinConvertHash (VAttrs attrs) = do
   -- toHashFormat is parsed before the hash is decoded, so an unknown
   -- format is refused whatever the hash holds.
   toFmt <- requireStrAttr "convertHash" "toHashFormat" attrs
-  render <- either throwEvalError pure (hashRenderer toFmt)
+  render <- either throwOutside pure (hashRenderer toFmt)
   -- The deprecated name is warned of as it is parsed, before the hash is
   -- decoded, as upstream's parseHashFormatOpt warns (hash.cc).
   when (toFmt == "base32") $
@@ -6982,7 +6986,7 @@ hashRenderer = \case
 newHashAllowEmpty :: (MonadEval m) => Maybe Text -> Text -> m (Text, BS.ByteString)
 newHashAllowEmpty expected original
   | T.null original = case expected of
-      Nothing -> throwEvalError "empty hash requires explicit hash algorithm"
+      Nothing -> throwOutside "empty hash requires explicit hash algorithm"
       Just algo -> do
         size <- refusing (parseHashAlgo algo)
         let zero = BS.replicate size 0
