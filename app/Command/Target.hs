@@ -36,6 +36,8 @@ module Command.Target
 
     -- * What a target names to build
     installedBuilds,
+    Origin (..),
+    installedOrigin,
     Buildable (..),
     evalBuildable,
     namedOutputPath,
@@ -46,6 +48,7 @@ import Command.NamedFlake (NamedFlake (..), openNamedFlake, readNamedFlake, regi
 import Command.Session (CommandStore, commandLineBytes, evalOrExit, failError, failWith, sessionObjects, withCliSession, withSource)
 import Control.Exception (IOException, try)
 import Control.Monad (unless, when, (>=>))
+import Data.Int (Int32)
 import Data.List (find)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -70,11 +73,14 @@ import Nix.Eval.Types (clistThunks)
 import Nix.Flake.Attribute (Wanted, attributeCandidates, findAttribute, splitOutputs)
 import Nix.Flake.Callable (CallableFlake (..), callableValue, lockedFlake)
 import Nix.Flake.Directory (FlakeSearch (..))
-import Nix.Flake.Installable (Installable (..), Package (..), flakeInstallable, lookUpOutput, wantedOutputs)
+import Nix.Flake.Installable (Installable (..), Package (..), flakeInstallable, lookUpOutput, spelledAttributePath, wantedOutputs)
 import Nix.Flake.Lock (lockFileDiff)
 import Nix.Flake.Lock.Walk (LockRequest (..), UnlockedInputs (..))
+import Nix.Flake.Open (OpenFlake (..), lockedReference)
+import Nix.Flake.Ref (flakeRefToString)
 import Nix.Flake.Registry (RegistryUse (..))
 import Nix.HostPath (absolutePath, hostPathFromBytes)
+import Nix.Profile.Manifest (FlakeSource (..))
 import Nix.Push (isDerivationPath)
 import Nix.Store.Ops (Derivers (..), EvalObjects, StoreOps)
 import Nix.Store.Path (StoreDir, StorePath, defaultStoreDir, parseStorePathPrefix, storePathToFilePath, storePathToText)
@@ -290,7 +296,7 @@ evalTargetDerivations config opts storeDir store dataDir target action = case ta
         action st [heldOutput (drvSP, unnamedOutput)]
       InstalledPath (BuiltTarget drvSP name) -> action st [heldOutput (drvSP, name)]
       InstalledPackages packages -> action st (map heldPackage packages)
-      InstalledPackage package -> action st [heldOutput (pkDerivation package, unnamedOutput)]
+      InstalledPackage package _ _ -> action st [heldOutput (pkDerivation package, unnamedOutput)]
   where
     heldPackage package = HeldDerivation (requireDrvPath package) (builtOutput package)
     heldOutput found = HeldDerivation (pure (fst found)) (pure found)
@@ -305,7 +311,7 @@ data Installed
   | -- | The derivations a source's value holds ('getDerivations').
     InstalledPackages ![PackageInfo]
   | -- | The derivation an output of a flake is.
-    InstalledPackage !Package
+    InstalledPackage !Package !FlakeTarget !FlakeOutput
 
 -- | 'evalTargetDerivations' for the commands that read a target as
 -- upstream's installables do: a value that is a path or a string names a
@@ -326,7 +332,7 @@ flakeInstalled :: FlakeTarget -> FlakeOutput -> EvalIO Installed
 flakeInstalled target output =
   flakeInstallable (ftOutputs target) (foPath output) (foValue output) >>= \case
     NamedPath path -> pure (InstalledPath path)
-    NamedPackage package -> pure (InstalledPackage package)
+    NamedPackage package -> pure (InstalledPackage package target output)
 
 -- | The evaluation of a source that 'evalTargetDerivations' and
 -- 'evalTargetInstallable' share: the source evaluated, the attribute path
@@ -370,7 +376,7 @@ installableDrvPaths st deriverUse name installed = installedTargets st name inst
 installedTargets :: EvalState -> T.Text -> Installed -> IO [StorePath]
 installedTargets st name = \case
   InstalledPackages packages -> Map.keys <$> packageOutputs st name packages
-  InstalledPackage package -> pure [pkDerivation package]
+  InstalledPackage package _ _ -> pure [pkDerivation package]
   InstalledPath (BuiltTarget drvSP _) -> pure [drvSP]
   InstalledPath (OpaqueTarget path) -> pure [path]
 
@@ -443,11 +449,35 @@ installedBuilds st name = \case
   InstalledPath (OpaqueTarget path) -> pure (Set.singleton path, [])
   InstalledPath (BuiltTarget drvSP output) -> (,) Set.empty <$> recipes (Map.singleton drvSP (Set.singleton output))
   InstalledPackages packages -> (,) Set.empty <$> (packageOutputs st name packages >>= recipes)
-  InstalledPackage package -> do
+  InstalledPackage package _ _ -> do
     (drv, outputs) <- wantedOf st package
     pure (Set.empty, [(pkDerivation package, drv, Set.fromList (map doName outputs))])
   where
     recipes grouped = traverse (\(drvSP, outputs) -> (drvSP,,outputs) <$> evalOrExit st (derivationAt drvSP)) (Map.toAscList grouped)
+
+-- | Where a package that a flake names is from, as a profile records it, and
+-- the priority it asks for.
+data Origin = Origin
+  { ogSource :: !FlakeSource,
+    ogPriority :: !(Maybe Int)
+  }
+
+-- | The origin of what an installable names, when it is a flake's package:
+-- the reference as it was given, the one that names the tree it was fetched
+-- as, its whole attribute path, and the outputs that were asked for.
+installedOrigin :: Installed -> EvalIO (Maybe Origin)
+installedOrigin = \case
+  InstalledPackage package target output -> do
+    locked <- traverse (\ref -> TE.decodeUtf8Lenient <$> inputStep (`flakeRefToString` ref)) (lockedReference (ofLocation (cfFlake (foFlake output))))
+    let shown = nfShown (ftFlake target)
+        source = FlakeSource shown (fromMaybe shown locked) (spelledAttributePath (foPath output)) (ftOutputs target)
+    pure (Just (Origin source (narrowed <$> pkPriority package)))
+  InstalledPackages _ -> pure Nothing
+  InstalledPath _ -> pure Nothing
+  where
+    -- A manifest's priority has 32 bits, and upstream keeps those of a number
+    -- that has more.
+    narrowed priority = fromIntegral (fromIntegral priority :: Int32)
 
 -- | The recipe of a flake's package, and the outputs that are wanted of it,
 -- in the order of their names, the command failing for one it has not.
@@ -558,7 +588,7 @@ evalBuildable config opts storeDir ops dataDir target = case target of
     evalOrExit st (traverse hdOutput held) >>= outputsNamed st
   ReadFlake _ -> evalTargetInstallable config opts storeDir session dataDir target $ \st -> \case
     InstalledPackages packages -> evalOrExit st (traverse builtOutput packages) >>= outputsNamed st
-    InstalledPackage package -> do
+    InstalledPackage package _ _ -> do
       (_, outputs) <- wantedOf st package
       Buildable [(pkDerivation package, doName output) | output <- outputs] (map doPath outputs) Nothing <$> sessionObjects st
     InstalledPath (BuiltTarget drvSP output) -> outputsNamed st [(drvSP, output)]
