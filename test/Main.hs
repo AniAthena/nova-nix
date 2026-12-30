@@ -472,6 +472,7 @@ import Test.PcWindows (testPcWindowsIO)
 import Test.PlaceFile (testPlaceFileIO, testPlaceFileTogether, writers)
 import Test.PlaceTree (testPlaceTreeIO, testPlaceTreeTogether)
 import Test.Process (standardInputChild, standardInputChildFlag, testProcessIO)
+import Test.ProfileUpgrade (testProfileUpgrades)
 import Test.Proxy
   ( idleProgram,
     idleProgramFlag,
@@ -674,6 +675,7 @@ runSuite = do
           testBuilderAdmissionIO,
           testBuildenvInputs,
           testProfileManifest,
+          testProfileUpgrades,
           testProfileGenerations,
           testProfileUpdateIO,
           testDependentBuildIO,
