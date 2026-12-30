@@ -1070,7 +1070,7 @@ flakeNames = "An output of a flake is named by the flake's reference, a `#` and 
 
 -- | How a flake named as a target is evaluated.
 flakeEvaluation :: Text
-flakeEvaluation = "The flake is evaluated purely unless `--impure` is given, with its inputs as its `flake.lock` locks them. One whose `flake.lock` does not lock every input is refused, and `flake lock` writes one that does. `--arg`, `--argstr` and `-A` are refused beside a flake. The settings that the flake asks for in its `nixConfig` are used as `accept-flake-config` says, and a path among them is copied to the store once its setting is allowed."
+flakeEvaluation = "The flake is evaluated purely unless `--impure` is given, with its inputs as its `flake.lock` locks them. An input that the file does not lock is locked first, and the file is written, as `flake lock` does; a flake whose file cannot be written, such as one on GitHub, is refused then, unless `--no-write-lock-file` is given. `--arg`, `--argstr` and `-A` are refused beside a flake. The settings that the flake asks for in its `nixConfig` are used as `accept-flake-config` says, and a path among them is copied to the store once its setting is allowed."
 
 -- | How @develop@ and @print-dev-env@ capture a build environment, as
 -- upstream's @nix develop@ does.
@@ -1151,6 +1151,7 @@ data FlagName
   | ReferenceLockFileFlag
   | OutputLockFileFlag
   | NoUpdateLockFileFlag
+  | NoWriteLockFileFlag
   | CommitLockFileFlag
   | AllowDirtyLocksFlag
   | NoAllowDirtyLocksFlag
@@ -1329,19 +1330,21 @@ flag name = case name of
   FlakeFlag ->
     long "flake" (Just "FLAKE") "Update the inputs of the flake `FLAKE` refers to in place of the working directory's" (CommandFlag (FlakeUpdateCommand :| []))
   OverrideInputFlag ->
-    long "override-input" (Just "INPUT FLAKE") "Lock the input at the path `INPUT`, such as `nixpkgs` or `home-manager/nixpkgs`, to what `FLAKE` refers to in place of what its flake says; the lock file keeps it until the input is updated" locking
+    long "override-input" (Just "INPUT FLAKE") "Lock the input at the path `INPUT`, such as `nixpkgs` or `home-manager/nixpkgs`, to what `FLAKE` refers to in place of what its flake says. `flake lock` and `flake update` write that to the lock file, which keeps it until the input is updated; any other command uses it for itself and writes no lock file" takingFlakes
   ReferenceLockFileFlag ->
-    long "reference-lock-file" (Just "FILE") "Read `FILE` in place of the flake's `flake.lock`; it needs the setting `allow-dirty`" locking
+    long "reference-lock-file" (Just "FILE") "Read `FILE` in place of the flake's `flake.lock`; it needs the setting `allow-dirty`" takingFlakes
   OutputLockFileFlag ->
-    long "output-lock-file" (Just "FILE") "Write the lock file to `FILE` in place of the flake's `flake.lock`, whether it changed or not" locking
+    long "output-lock-file" (Just "FILE") "Write the lock file to `FILE` in place of the flake's `flake.lock`, whether it changed or not" takingFlakes
   NoUpdateLockFileFlag ->
-    long "no-update-lock-file" Nothing "Fail when the lock file has to change" (CommandFlag (FlakeLockCommand :| []))
+    long "no-update-lock-file" Nothing "Fail when the lock file has to change" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeLockCommand, ProfileAddCommand]))
+  NoWriteLockFileFlag ->
+    long "no-write-lock-file" Nothing "Lock what the lock file does not lock for this command alone, and leave the file as it is, with a warning of what would change in it" evaluating
   CommitLockFileFlag ->
-    long "commit-lock-file" Nothing "Commit the lock file, and nothing else, when it was written in a Git work tree; `commit-lock-file-summary` gives the summary" locking
+    long "commit-lock-file" Nothing "Commit the lock file, and nothing else, when it was written in a Git work tree; `commit-lock-file-summary` gives the summary" takingFlakes
   AllowDirtyLocksFlag ->
-    long "allow-dirty-locks" Nothing "Write a lock file with an input that is not locked but has a NAR hash, such as a Git work tree with changes, as `allow-dirty-locks = true` does" locking
+    long "allow-dirty-locks" Nothing "Write a lock file with an input that is not locked but has a NAR hash, such as a Git work tree with changes, as `allow-dirty-locks = true` does" takingFlakes
   NoAllowDirtyLocksFlag ->
-    long "no-allow-dirty-locks" Nothing "Write no such lock file, as `allow-dirty-locks = false` does" locking
+    long "no-allow-dirty-locks" Nothing "Write no such lock file, as `allow-dirty-locks = false` does" takingFlakes
   TraceVerboseFlag ->
     long "trace-verbose" Nothing "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced" evaluating
   NoAllowImportFromDerivationFlag ->
@@ -1498,7 +1501,6 @@ flag name = case name of
     evaluating = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, ProfileAddCommand])
     -- Those that evaluate, or write a flake's lock file.
     takingFlakes = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeLockCommand, FlakeUpdateCommand, ProfileAddCommand])
-    locking = CommandFlag (FlakeLockCommand :| [FlakeUpdateCommand])
     -- The commands whose builds keep-failed can keep: trust builds only
     -- with builtins, which keep nothing.
     building = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, DerivationShowCommand, ProfileAddCommand])

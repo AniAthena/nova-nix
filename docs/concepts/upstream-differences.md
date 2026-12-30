@@ -656,8 +656,8 @@ A flake is evaluated as the `nix` commands evaluate one, and these differ:
 
 - `build` prints the path of each output it built, as it does for a file, where
   `nix build` prints them only with `--print-out-paths`
-- a flake whose `flake.lock` does not lock every input is refused, with what
-  would have to change, until `flake lock` has locked it
+- a flag about a lock file, such as `--no-write-lock-file`, is refused beside a
+  target that is no flake. Upstream takes it and has no use for it there
 - `develop` starts the `bash` on `PATH` and not one from the flake's nixpkgs
 - a package whose attribute's name holds a dot is recorded in a profile with the
   name in quotes, though it is named as upstream names it, by what follows the
