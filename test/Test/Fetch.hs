@@ -33,7 +33,7 @@ import Nix.ExperimentalFeature (addFeatures, featureEnabled, featureSetWarnings,
 import Nix.Fetch.Attrs (AttrValue (..), Attrs)
 import Nix.Fetch.Input (Input (..), InputContext (..), TreeRequirement (..), inputFromAttrs, inputLocked, inputToUrlString, isLegalRefName)
 import Nix.Fetch.Url (Authority (..), Checked, HostType (..), Leniency (..), ParsedUrl (..), decodeQuery, fetchGitUrl, fixGitUrl, gitUrlPath, parseUrl, pathToUrlPath, percentDecode, percentEncode, renderUrl, runChecked, urlPathToPath)
-import Nix.Flake.Ref (FlakeRef (..), flakeRefAttrs, flakeRefFromAttrs, flakeRefToString, parseFlakeRef, parseFlakeRefWithFragment)
+import Nix.Flake.Ref (FlakeRef (..), flakeRefAttrs, flakeRefFromAttrs, flakeRefToString, parseFlakeRef, parseFlakeRefWithFragment, parseInputFlakeRef)
 import Nix.Flake.Registry (Registries, RegistryEntry (..), RegistryKind (..), RegistrySource (..), RegistryUse (..), globalRegistrySource, lookupInRegistries, readRegistry, registryEntry, showInput)
 import Nix.HostPath (hostPathFromBytes)
 import Test.Harness (TestResult (..), andThen, assertEqual, assertEval, assertEvalError, evalNixIOIn, evalNixIOStoreDir, runTest, runTestM, testBaseDir, testLogger, testSessionStore)
@@ -381,6 +381,11 @@ testFlakeRefs = do
           "read"
           (Right (Map.fromList [("type", AttrString "path"), ("path", AttrString "/foo/bar"), ("rev", AttrString aRev), ("revCount", AttrInt 123)], "path:/foo/bar?rev=" <> aRev <> "&revCount=123"))
           (readRef ("/foo/bar?revCount=123&rev=" <> aRev)),
+      runTest "a relative path is no reference, but an input a flake gives keeps one as it is" $
+        assertEqual
+          "read"
+          [Left "flake reference '../b?dir=c' is not an absolute path", Right (strings [("type", "path"), ("path", "../b"), ("dir", "c")])]
+          [fst (runChecked (flakeRefAttrs <$> parse flakesOn RequireTree "../b?dir=c")) | parse <- [parseFlakeRef, parseInputFlakeRef]],
       runTest "a path's subdirectory is its dir parameter" $
         assertEqual
           "read"
