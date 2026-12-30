@@ -11,6 +11,7 @@
 module Main (main) where
 
 import Command.Flake (flakeCommand)
+import Command.Registries (withFlagEntries)
 import Command.Session
   ( BuildCommandStop (..),
     CommandStore (..),
@@ -649,13 +650,13 @@ runCommand = withUtf8Console $ \console -> do
   when wantsCensus countSites
   args <- getArgs
   dataDir <- resolveDataDir
-  opts <- either (failWith . T.pack) pure (parseArgs args)
-  (configured, assignedBySources) <- commandSettings opts
-  fromFiles <- withCommandLineFeatures opts configured
+  parsed <- either (failWith . T.pack) pure (parseArgs args)
+  (configured, assignedBySources) <- commandSettings parsed
+  fromFiles <- withCommandLineFeatures parsed configured
   openings <- commandOpenings
-  let config = cliSettings opts fromFiles
-      assigned = assignedBySources <> Config.assignedSettings (cliAssignments opts)
-      chosenStore = resolveCommandStore config assigned opts
+  let config = cliSettings parsed fromFiles
+      assigned = assignedBySources <> Config.assignedSettings (cliAssignments parsed)
+      chosenStore = resolveCommandStore config assigned parsed
   -- SIGINT reaches the main thread as UserInterrupt, as SIGTERM and SIGHUP
   -- do on POSIX ('interruptOnTermination'), which uncaught ends
   -- the process by the signal with nothing said, and an I/O failure no
@@ -664,8 +665,11 @@ runCommand = withUtf8Console $ \console -> do
   -- handler, which prints an "Uncaught exception" report with a backtrace.
   -- Upstream logs each as one error line and exits 1, an interrupt like any
   -- other failure.
-  let window = maybe id keptOpen (commandQuestion (optCommand opts))
-  window . handleJust userInterrupt (const reportInterrupt) . handle reportIOFailure . handle reportWalkFailure . handle reportDatabaseFailure $ case optCommand opts of
+  let window = maybe id keptOpen (commandQuestion (optCommand parsed))
+      reporting :: IO a -> IO a
+      reporting = handleJust userInterrupt (const reportInterrupt) . handle reportIOFailure . handle reportWalkFailure . handle reportDatabaseFailure
+  opts <- reporting (withFlagEntries config chosenStore openings dataDir parsed)
+  window . reporting $ case optCommand opts of
     CmdEval target ->
       readTarget config WantedPackage target >>= \given -> case optOutput opts of
         OutputAterm -> chosenStore >>= \store -> evalAterm config opts store openings dataDir given
