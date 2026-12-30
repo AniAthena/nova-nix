@@ -5402,6 +5402,7 @@ cliOperands name flagName = case name of
   Ref.FlakeLockCommand -> []
   Ref.FlakeUpdateCommand -> []
   Ref.FlakeCheckCommand -> []
+  Ref.FlakeShowCommand -> []
   Ref.PushCommand -> ["--cache", "https://cache.example.org", "hash-name"]
   Ref.StoreAddCommand -> ["file"]
   Ref.StoreAddFixedCommand -> ["sha256", "file"]
@@ -5445,6 +5446,7 @@ cliSelects name parsed = case (name, parsed) of
   (Ref.FlakeLockCommand, Cli.CmdFlake (FlakeLock _)) -> True
   (Ref.FlakeUpdateCommand, Cli.CmdFlake (FlakeUpdate _ _)) -> True
   (Ref.FlakeCheckCommand, Cli.CmdFlake (FlakeCheck _ _)) -> True
+  (Ref.FlakeShowCommand, Cli.CmdFlake (FlakeShow _ _)) -> True
   (Ref.PushCommand, Cli.CmdPush _) -> True
   (Ref.StoreAddCommand, Cli.CmdStoreAdd _) -> True
   (Ref.StoreAddFixedCommand, Cli.CmdStoreAddFixed {}) -> True
