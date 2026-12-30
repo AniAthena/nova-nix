@@ -18,15 +18,20 @@ module Nix.ErrorText
     codeLines,
     lineNumberWidth,
     sourceBetweenPositions,
+
+    -- * Text of someone else's
+    escapedControls,
   )
 where
 
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import Data.Char (isControl, ord)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Nix.Expr.Types (SrcPos (..))
+import Numeric (showHex)
 
 -- | What upstream prints before an error's message.
 errorPrefix :: Text
@@ -134,3 +139,10 @@ sourceLines source
       Just (0x0D, next) | Just (0x0A, afterFeed) <- BS.uncons next -> afterFeed
       Just (_, next) -> next
       Nothing -> after
+
+-- | Text as a message shows it, each control character as JSON escapes one,
+-- for a name that comes from a file of someone else's: one that moves the
+-- cursor or ends a line could pass for a message of its own.
+escapedControls :: Text -> Text
+escapedControls = T.concatMap $ \c ->
+  if isControl c then "\\u" <> T.justifyRight 4 '0' (T.pack (showHex (ord c) "")) else T.singleton c
