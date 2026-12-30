@@ -108,6 +108,7 @@ data CommandName
   | StoreOptimiseCommand
   | ProfileAddCommand
   | ProfileRemoveCommand
+  | ProfileUpgradeCommand
   | ProfileListCommand
   | ProfileHistoryCommand
   | ProfileRollbackCommand
@@ -209,6 +210,7 @@ commandWords name = case name of
   StoreOptimiseCommand -> ["store", "optimise"]
   ProfileAddCommand -> ["profile", "add"]
   ProfileRemoveCommand -> ["profile", "remove"]
+  ProfileUpgradeCommand -> ["profile", "upgrade"]
   ProfileListCommand -> ["profile", "list"]
   ProfileHistoryCommand -> ["profile", "history"]
   ProfileRollbackCommand -> ["profile", "rollback"]
@@ -710,6 +712,27 @@ command name = case name of
         commandExamples =
           Example "Take GNU Hello off the default profile." ("profile" :| ["remove", "hello"]) []
             :| [Example "Take every package off a profile other than the default." ("profile" :| ["remove", "--all", "--profile", "./my-profile"]) []]
+      }
+  ProfileUpgradeCommand ->
+    CommandEntry
+      { commandForms =
+          Form "NAME..." "Upgrade packages of a profile, by name or by a store path they hold, to what their flakes have now"
+            :| [ Form "--regex PATTERN" "Upgrade the packages of a profile whose flake reference and attribute a regular expression matches",
+                 Form "--all" "Upgrade every package of a profile"
+               ],
+        commandDescription =
+          "Upgrades packages that were added from a flake, and switches the profile to one new generation that holds them all, as `nix profile upgrade` does. It takes the packages `profile remove` would. The flake of each is fetched again by the reference the package was added by, whatever `tarball-ttl` says, and evaluated purely unless `--impure` is given, at the attribute and for the outputs that the profile records. A package keeps its name, its priority and whether it is active. "
+            <> profileRules
+            <> " A store directory that upstream Nix's database also manages, such as `/nix/store` where upstream Nix is installed, is refused before anything is evaluated, when the store is opened directly."
+              :| [ "A package that was not added from a flake, or was added by a reference that names one tree, as one with a revision does, cannot be upgraded, and is warned of. Nothing is said of one whose flake is still the tree it was made from. For any other it says `upgrading 'ATTRIBUTE' from flake 'OLD' to 'NEW'` on stderr. A flake in a Git work tree with changes names no one tree, so it counts as changed each time. Where nothing changed, the profile is left as it is. So it is where a package cannot be evaluated or built, or has a file that another package has at the same priority, and the command then says which. A package that another command changes meanwhile is left as that made it, with a warning.",
+                   "With `--dry-run` it says what there is to upgrade and leaves the profile as it is. Evaluating a package still writes its `.drv` files and builds what an `import` needs. With `--json` too it prints an object of the packages whose store paths would change, by their names in the profile. That is so where the version stays the same as well, and a package whose flake changed and whose store paths did not is left out. Each has its `attrPath` and `originalUrl`, the reference of the tree it was made from as `url` and of the one it would be made from as `newUrl`, and its `version` and `newVersion`. With nothing to upgrade the object is empty.",
+                   "The packages of one flake are looked at together, and every flake before what changed is built. The settings that a flake asks for in its `nixConfig` are used as `accept-flake-config` says, and for its own packages alone, as they are evaluated and built. A question about one names the flake that asks."
+                 ],
+        commandExamples =
+          Example "Say what there is to upgrade in the default profile." ("profile" :| ["upgrade", "--all", "--dry-run"]) []
+            :| [ Example "Upgrade GNU Hello in the default profile." ("profile" :| ["upgrade", "hello"]) [],
+                 Example "Upgrade every package of a profile other than the default." ("profile" :| ["upgrade", "--all", "--profile", "./my-profile"]) []
+               ]
       }
   ProfileListCommand ->
     CommandEntry
@@ -1249,41 +1272,41 @@ flag name = case name of
   ReadWriteModeFlag ->
     long "read-write-mode" Nothing "Write what evaluation makes (`builtins.toFile`, `builtins.path` and the like) to the store and register it, build or substitute what a path's context names, and make the store path `builtins.storePath` or `builtins.appendContext` names valid, substituting it and failing when no cache has it, as `build` does; without it `eval` computes those paths, writes only what a fetcher fetches and a `builtins.path` or `builtins.filterSource` copy of a store path with references that a string with context names, leaves the paths `builtins.storePath` and `builtins.appendContext` name as they are, and of the outputs a path's context names builds only those that may not be substituted, every one under `substitute = false` and otherwise those of a derivation whose `allowSubstitutes` is false while `always-allow-substitutes` is off, refusing to substitute any other" evalOnly
   IncludeFlag ->
-    short 'I' "include" (Just "NAME=PATH") "Add a search path entry (repeatable), ahead of the entries of `nix-path`; `PATH` may be the URL of an archive, which is downloaded into the store and unpacked" evaluating
+    short 'I' "include" (Just "NAME=PATH") "Add a search path entry (repeatable), ahead of the entries of `nix-path`; `PATH` may be the URL of an archive, which is downloaded into the store and unpacked" evaluatingAny
   NixPathFlag ->
-    long "nix-path" (Just "ENTRIES") "Set `nix-path` to `ENTRIES`, separated by spaces, in place of what `nix.conf` and `NIX_PATH` gave it (repeatable, in order with `--extra-nix-path`)" evaluating
+    long "nix-path" (Just "ENTRIES") "Set `nix-path` to `ENTRIES`, separated by spaces, in place of what `nix.conf` and `NIX_PATH` gave it (repeatable, in order with `--extra-nix-path`)" evaluatingAny
   ExtraNixPathFlag ->
-    long "extra-nix-path" (Just "ENTRIES") "Add `ENTRIES`, separated by spaces, after the entries `nix-path` has (repeatable, in order with `--nix-path`)" evaluating
+    long "extra-nix-path" (Just "ENTRIES") "Add `ENTRIES`, separated by spaces, after the entries `nix-path` has (repeatable, in order with `--nix-path`)" evaluatingAny
   ArgFlag ->
     long "arg" (Just "NAME EXPR") "Pass the value of `EXPR` as the argument `NAME` to a function the target evaluates to" evaluating
   ArgStrFlag ->
     long "argstr" (Just "NAME STRING") "Pass `STRING`, as a string, as the argument `NAME` to a function the target evaluates to" evaluating
   RestrictEvalFlag ->
-    long "restrict-eval" Nothing "Confine reads to the search path roots and what the evaluation itself writes, leaving the default search path entries out; fetch only `allowed-uris`" evaluating
+    long "restrict-eval" Nothing "Confine reads to the search path roots and what the evaluation itself writes, leaving the default search path entries out; fetch only `allowed-uris`" evaluatingAny
   PureEvalFlag ->
-    long "pure-eval" Nothing "Confine reads as `--restrict-eval` does, with no search path but the bundled `<nix/*>`, no `currentTime`, `currentSystem` or `storePath`, and pinned fetches only (`allowed-uris` applies only under `--restrict-eval`)" evaluating
+    long "pure-eval" Nothing "Confine reads as `--restrict-eval` does, with no search path but the bundled `<nix/*>`, no `currentTime`, `currentSystem` or `storePath`, and pinned fetches only (`allowed-uris` applies only under `--restrict-eval`)" evaluatingAny
   ImpureFlag ->
-    long "impure" Nothing "Turn pure evaluation off, which `pure-eval` may have on, and which `derivation show` has on for `--expr` whatever that says, as `nix derivation show` does; a later `--pure-eval` turns it on again" evaluating
+    long "impure" Nothing "Turn pure evaluation off, which `pure-eval` may have on, and which `derivation show` has on for `--expr` whatever that says, as `nix derivation show` does; a later `--pure-eval` turns it on again" evaluatingAny
   AcceptFlakeConfigFlag ->
-    long "accept-flake-config" Nothing "Use the settings a flake asks for in its `nixConfig` without asking, as `accept-flake-config = true` does" evaluating
+    long "accept-flake-config" Nothing "Use the settings a flake asks for in its `nixConfig` without asking, as `accept-flake-config = true` does" evaluatingAny
   NoAcceptFlakeConfigFlag ->
-    long "no-accept-flake-config" Nothing "Ask about the settings a flake asks for, as `accept-flake-config = false` does" evaluating
+    long "no-accept-flake-config" Nothing "Ask about the settings a flake asks for, as `accept-flake-config = false` does" evaluatingAny
   TraceVerboseFlag ->
-    long "trace-verbose" Nothing "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced" evaluating
+    long "trace-verbose" Nothing "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced" evaluatingAny
   NoAllowImportFromDerivationFlag ->
-    long "no-allow-import-from-derivation" Nothing "Refuse to build or substitute what a path's context names when `import` or another builtin reads the path, even an output already valid" evaluating
+    long "no-allow-import-from-derivation" Nothing "Refuse to build or substitute what a path's context names when `import` or another builtin reads the path, even an output already valid" evaluatingAny
   ExtraExperimentalFeaturesFlag ->
-    long "extra-experimental-features" (Just "FEATURES") "Turn on the experimental features `FEATURES` names, upstream's names separated by spaces, beside those `experimental-features` turns on: `fetch-tree` adds `builtins.fetchTree`, and `flakes`, which turns it on too, lets `builtins.getFlake` evaluate a flake, and `builtins.fetchTree`, `builtins.parseFlakeRef` and `builtins.flakeRefToString` read a GitHub, GitLab, sourcehut, path or registry reference" evaluating
+    long "extra-experimental-features" (Just "FEATURES") "Turn on the experimental features `FEATURES` names, upstream's names separated by spaces, beside those `experimental-features` turns on: `fetch-tree` adds `builtins.fetchTree`, and `flakes`, which turns it on too, lets `builtins.getFlake` evaluate a flake, and `builtins.fetchTree`, `builtins.parseFlakeRef` and `builtins.flakeRefToString` read a GitHub, GitLab, sourcehut, path or registry reference" evaluatingAny
   SubstituterFlag ->
-    long "substituter" (Just "URL") "Try this binary cache before building" evaluating
+    long "substituter" (Just "URL") "Try this binary cache before building" evaluatingAny
   TrustedKeyFlag ->
-    long "trusted-key" (Just "KEY") "Trust signatures by this public key (`NAME:BASE64`) from any substituter" evaluating
+    long "trusted-key" (Just "KEY") "Trust signatures by this public key (`NAME:BASE64`) from any substituter" evaluatingAny
   FallbackFlag ->
-    long "fallback" Nothing "Build from source if substitution fails" evaluating
+    long "fallback" Nothing "Build from source if substitution fails" evaluatingAny
   SubstituteFlag ->
-    long "substitute" Nothing "Substitute what a cache holds, as `substitute = true` does" evaluating
+    long "substitute" Nothing "Substitute what a cache holds, as `substitute = true` does" evaluatingAny
   NoSubstituteFlag ->
-    long "no-substitute" Nothing "Substitute nothing, and build each missing output, as `substitute = false` does" evaluating
+    long "no-substitute" Nothing "Substitute nothing, and build each missing output, as `substitute = false` does" evaluatingAny
   KeepFailedFlag ->
     short 'K' "keep-failed" Nothing "Keep the directory of a build that fails, and the rebuild of an output `--check` finds different as `PATH.check`" building
   TimeoutFlag ->
@@ -1317,17 +1340,17 @@ flag name = case name of
   SetEnvVarFlag ->
     short 's' "set-env-var" (Just "NAME VALUE") "Set the variable `NAME` to `VALUE` (repeatable)" developOnly
   SandboxFlag ->
-    long "sandbox" Nothing "Enable sandboxing" evaluating
+    long "sandbox" Nothing "Enable sandboxing" evaluatingAny
   NoSandboxFlag ->
-    long "no-sandbox" Nothing "Disable sandboxing" evaluating
+    long "no-sandbox" Nothing "Disable sandboxing" evaluatingAny
   RelaxedSandboxFlag ->
-    long "relaxed-sandbox" Nothing "Enable sandboxing, but allow builds to disable it" evaluating
+    long "relaxed-sandbox" Nothing "Enable sandboxing, but allow builds to disable it" evaluatingAny
   ExecWrapperFlag ->
-    long "exec-wrapper" (Just "S=PATH") "Run system `S`'s derivations through `PATH` (repeatable), unless `S` is nova-nix's own system or one `extra-platforms` names, e.g. `x86_64-windows=/usr/bin/wine`; refused where the store is reached through a daemon" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, ProfileAddCommand]))
+    long "exec-wrapper" (Just "S=PATH") "Run system `S`'s derivations through `PATH` (repeatable), unless `S` is nova-nix's own system or one `extra-platforms` names, e.g. `x86_64-windows=/usr/bin/wine`; refused where the store is reached through a daemon" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, ProfileAddCommand, ProfileUpgradeCommand]))
   CacheFlag ->
     long "cache" (Just "URL") "The cache to push to: a nova-cache server's `http://` or `https://` URL, or a directory's `file://` URL (required)" pushOnly
   AllFlag ->
-    long "all" Nothing "Select every valid path except derivations, in place of `PATH...`; for `profile remove`, every package" (CommandFlag (PushCommand :| [ProfileRemoveCommand]))
+    long "all" Nothing "Select every valid path except derivations, in place of `PATH...`; for `profile remove` and `profile upgrade`, every package" (CommandFlag (PushCommand :| [ProfileRemoveCommand, ProfileUpgradeCommand]))
   KeyFileFlag ->
     long "key-file" (Just "PATH") "File holding a nova-cache server's API key" pushOnly
   SecretKeyFileFlag ->
@@ -1353,17 +1376,17 @@ flag name = case name of
   KeyNameFlag ->
     long "key-name" (Just "NAME") "The name of the new key, such as `cache.example.org-1` (required)" (CommandFlag (KeyGenerateSecretCommand :| []))
   ProfileFlag ->
-    long "profile" (Just "PATH") "Work on the profile at `PATH` in place of the default profile" (CommandFlag (ProfileAddCommand :| [ProfileRemoveCommand, ProfileListCommand, ProfileHistoryCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand]))
+    long "profile" (Just "PATH") "Work on the profile at `PATH` in place of the default profile" (CommandFlag (ProfileAddCommand :| [ProfileRemoveCommand, ProfileUpgradeCommand, ProfileListCommand, ProfileHistoryCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand]))
   PriorityFlag ->
     long "priority" (Just "N") "Give the package priority `N` (default 5): of two files at one path, the profile links the one with the lower number" (CommandFlag (ProfileAddCommand :| []))
   RegexFlag ->
-    long "regex" (Just "PATTERN") "Select the packages whose identifier a POSIX extended regular expression matches whole, ignoring case: for a package a flake added, its flake reference and attribute, and for any other the names of the store paths it holds, without their versions" (CommandFlag (ProfileRemoveCommand :| []))
+    long "regex" (Just "PATTERN") "Select the packages whose identifier a POSIX extended regular expression matches whole, ignoring case: for a package a flake added, its flake reference and attribute, and for any other the names of the store paths it holds, without their versions" (CommandFlag (ProfileRemoveCommand :| [ProfileUpgradeCommand]))
   ToFlag ->
     long "to" (Just "N") "Switch to generation `N` in place of the one before the current" (CommandFlag (ProfileRollbackCommand :| [PcRollbackCommand]))
   OlderThanFlag ->
     long "older-than" (Just "AGE") "Delete only the generations older than `AGE`, `N` days written `Nd`, keeping the newest of them" (CommandFlag (ProfileWipeHistoryCommand :| []))
   DryRunFlag ->
-    long "dry-run" Nothing "Say what the command would change, and do not change it: for `build`, list what it would build and download (evaluating the target still writes its `.drv` files and builds what an `import` needs), for `store add`, print the store path it would add, and for `store gc`, the store paths it would delete" (CommandFlag (BuildCommand :| [StoreAddCommand, StoreGcCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand, DaemonInstallCommand, DaemonUninstallCommand, PcSwitchCommand, PcRollbackCommand, PcRemoveCommand, SelfInstallCommand, SelfUpgradeCommand, SelfUninstallCommand]))
+    long "dry-run" Nothing "Say what the command would change, and do not change it: for `build`, list what it would build and download (evaluating the target still writes its `.drv` files and builds what an `import` needs), for `store add`, print the store path it would add, and for `store gc`, the store paths it would delete" (CommandFlag (BuildCommand :| [StoreAddCommand, StoreGcCommand, ProfileUpgradeCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand, DaemonInstallCommand, DaemonUninstallCommand, PcSwitchCommand, PcRollbackCommand, PcRemoveCommand, SelfInstallCommand, SelfUpgradeCommand, SelfUninstallCommand]))
   StoreOnlyFlag ->
     long "store-only" Nothing "Set up the store and install nothing" (CommandFlag (SelfInstallCommand :| []))
   EncryptFlag ->
@@ -1379,7 +1402,7 @@ flag name = case name of
   RecursiveFlag ->
     short 'r' "recursive" Nothing "Print every derivation in the derivation's closure too: through its input derivations and through the references of its input sources" derivationShowOnly
   JsonFlag ->
-    long "json" Nothing "Print JSON: the environment in place of the script, the profile's `manifest.json` in place of its packages' lines, or the report in place of its lines" jsonCommands
+    long "json" Nothing "Print JSON: the environment in place of the script, the profile's `manifest.json` in place of its packages' lines, the report in place of its lines, or, for `profile upgrade` with `--dry-run`, the packages there are to upgrade" jsonCommands
   PrettyFlag ->
     long "pretty" Nothing "Indent the JSON the command prints, as when stdout is a terminal: all of `derivation show`'s output, and what `--json` prints for the others" prettyCommands
   NoPrettyFlag ->
@@ -1397,7 +1420,7 @@ flag name = case name of
   FixedOutputAccountsFlag ->
     long "fixed-output-accounts" (Just "M") ("Make `M` build accounts for fixed-output builds, `nixfod1` to `nixfodM`, a whole number from 1 to " <> T.pack (show maxSlotCount) <> " (default " <> T.pack (show (unSlotCount defaultFixedOutputSlotCount)) <> ", or as many as there already are if more)") (CommandFlag (DaemonInstallCommand :| []))
   StoreFlag ->
-    long "store" (Just "STORE") "Use `STORE`: `auto`, the default, which opens the store directly when its `.nova-nix` directory can be read and written and otherwise goes through the daemon when its socket, or on Windows its pipe or its service, is there; `daemon`, the daemon at its default address; `unix://PATH`, the daemon at that socket, or on Windows `unix://\\\\.\\pipe\\NAME`, that pipe; `local`, the platform store, opened directly; or a store directory, a path with a path separator in it (`./store` for one in the working directory, since a word on its own is refused, as upstream refuses it), which is the store itself, opened directly. Overrides the `store` setting and `NIX_REMOTE`. `daemon` serves a store it opens itself, so it reads this flag alone, and `daemon install` and `daemon uninstall` take the store the service is for, so all three take `auto` or `local` for the platform store or a store directory. A store that holds paths, none of them under the directory it is opened at, is refused" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, PushCommand, StoreAddCommand, StoreAddFixedCommand, StoreDeleteCommand, StoreGcCommand, StoreOptimiseCommand, ProfileAddCommand, ProfileRemoveCommand, ProfileListCommand, ProfileHistoryCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand, KeyGenerateSecretCommand, KeyConvertSecretToPublicCommand, DaemonCommand, DaemonInstallCommand, DaemonUninstallCommand]))
+    long "store" (Just "STORE") "Use `STORE`: `auto`, the default, which opens the store directly when its `.nova-nix` directory can be read and written and otherwise goes through the daemon when its socket, or on Windows its pipe or its service, is there; `daemon`, the daemon at its default address; `unix://PATH`, the daemon at that socket, or on Windows `unix://\\\\.\\pipe\\NAME`, that pipe; `local`, the platform store, opened directly; or a store directory, a path with a path separator in it (`./store` for one in the working directory, since a word on its own is refused, as upstream refuses it), which is the store itself, opened directly. Overrides the `store` setting and `NIX_REMOTE`. `daemon` serves a store it opens itself, so it reads this flag alone, and `daemon install` and `daemon uninstall` take the store the service is for, so all three take `auto` or `local` for the platform store or a store directory. A store that holds paths, none of them under the directory it is opened at, is refused" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, PushCommand, StoreAddCommand, StoreAddFixedCommand, StoreDeleteCommand, StoreGcCommand, StoreOptimiseCommand, ProfileAddCommand, ProfileRemoveCommand, ProfileUpgradeCommand, ProfileListCommand, ProfileHistoryCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand, KeyGenerateSecretCommand, KeyConvertSecretToPublicCommand, DaemonCommand, DaemonInstallCommand, DaemonUninstallCommand]))
   HelpFlag ->
     long "help" Nothing "Print the commands, flags and settings, and exit" GlobalFlag
   VersionFlag ->
@@ -1417,14 +1440,16 @@ flag name = case name of
     derivationShowOnly = CommandFlag (DerivationShowCommand :| [])
     daemonOnly = CommandFlag (DaemonCommand :| [])
     -- The commands that print JSON with --json.
-    jsonCommands = CommandFlag (PrintDevEnvCommand :| [TrustCommand, ProfileListCommand])
+    jsonCommands = CommandFlag (PrintDevEnvCommand :| [TrustCommand, ProfileUpgradeCommand, ProfileListCommand])
     -- Those, and the command that prints JSON whatever it is asked.
-    prettyCommands = CommandFlag (PrintDevEnvCommand :| [TrustCommand, DerivationShowCommand, ProfileListCommand])
+    prettyCommands = CommandFlag (PrintDevEnvCommand :| [TrustCommand, DerivationShowCommand, ProfileUpgradeCommand, ProfileListCommand])
     -- The commands that evaluate a target, or an attribute of it.
     evaluating = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, ProfileAddCommand])
+    -- Those, and the command that evaluates what a profile has from flakes.
+    evaluatingAny = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, ProfileAddCommand, ProfileUpgradeCommand])
     -- The commands whose builds keep-failed can keep: trust builds only
     -- with builtins, which keep nothing.
-    building = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, DerivationShowCommand, ProfileAddCommand])
+    building = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, DerivationShowCommand, ProfileAddCommand, ProfileUpgradeCommand])
 
 -- ---------------------------------------------------------------------------
 -- Configuration

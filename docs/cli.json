@@ -1132,6 +1132,59 @@
       ]
     },
     {
+      "description": "Upgrades packages that were added from a flake, and switches the profile to one new generation that holds them all, as `nix profile upgrade` does. It takes the packages `profile remove` would. The flake of each is fetched again by the reference the package was added by, whatever `tarball-ttl` says, and evaluated purely unless `--impure` is given, at the attribute and for the outputs that the profile records. A package keeps its name, its priority and whether it is active. A profile is a link to one of its generations, `PROFILE-1-link`, `PROFILE-2-link` and on beside it, each a store path holding the packages' files linked into one tree and a `manifest.json` that lists the packages, and each a root the garbage collector keeps. The default profile is `profiles/profile` in the state directory, which is `$NIX_STATE_HOME`, else `$XDG_STATE_HOME/nix`, else `~/.local/state/nix`, or on Windows `%NIX_STATE_HOME%`, else `nix\\state` in the Local AppData folder; `~/.nix-profile`, or with `use-xdg-base-directories` on `profile` in the state directory, links to it, and both are made when they are missing, whichever profile `--profile` names. A profile whose current generation is outside the store, as one upstream Nix keeps in `/nix/store` is while nova-nix uses another store, is refused. A change that finds the profile changed by another command since it began starts again. On Windows each link is a symlink, which needs Developer Mode or an elevated shell. A store directory that upstream Nix's database also manages, such as `/nix/store` where upstream Nix is installed, is refused before anything is evaluated, when the store is opened directly.\n\nA package that was not added from a flake, or was added by a reference that names one tree, as one with a revision does, cannot be upgraded, and is warned of. Nothing is said of one whose flake is still the tree it was made from. For any other it says `upgrading 'ATTRIBUTE' from flake 'OLD' to 'NEW'` on stderr. A flake in a Git work tree with changes names no one tree, so it counts as changed each time. Where nothing changed, the profile is left as it is. So it is where a package cannot be evaluated or built, or has a file that another package has at the same priority, and the command then says which. A package that another command changes meanwhile is left as that made it, with a warning.\n\nWith `--dry-run` it says what there is to upgrade and leaves the profile as it is. Evaluating a package still writes its `.drv` files and builds what an `import` needs. With `--json` too it prints an object of the packages whose store paths would change, by their names in the profile. That is so where the version stays the same as well, and a package whose flake changed and whose store paths did not is left out. Each has its `attrPath` and `originalUrl`, the reference of the tree it was made from as `url` and of the one it would be made from as `newUrl`, and its `version` and `newVersion`. With nothing to upgrade the object is empty.\n\nThe packages of one flake are looked at together, and every flake before what changed is built. The settings that a flake asks for in its `nixConfig` are used as `accept-flake-config` says, and for its own packages alone, as they are evaluated and built. A question about one names the flake that asks.",
+      "examples": [
+        {
+          "arguments": [
+            "profile",
+            "upgrade",
+            "--all",
+            "--dry-run"
+          ],
+          "command": "nova-nix profile upgrade --all --dry-run",
+          "description": "Say what there is to upgrade in the default profile.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "profile",
+            "upgrade",
+            "hello"
+          ],
+          "command": "nova-nix profile upgrade hello",
+          "description": "Upgrade GNU Hello in the default profile.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "profile",
+            "upgrade",
+            "--all",
+            "--profile",
+            "./my-profile"
+          ],
+          "command": "nova-nix profile upgrade --all --profile ./my-profile",
+          "description": "Upgrade every package of a profile other than the default.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix profile upgrade",
+      "synopsis": [
+        {
+          "summary": "Upgrade packages of a profile, by name or by a store path they hold, to what their flakes have now",
+          "usage": "nova-nix profile upgrade NAME..."
+        },
+        {
+          "summary": "Upgrade the packages of a profile whose flake reference and attribute a regular expression matches",
+          "usage": "nova-nix profile upgrade --regex PATTERN"
+        },
+        {
+          "summary": "Upgrade every package of a profile",
+          "usage": "nova-nix profile upgrade --all"
+        }
+      ]
+    },
+    {
       "description": "Prints each package in a profile, as `nix profile list` does: its name, in bold when stdout takes colour, and its store paths, with a blank line between packages, and for a package a flake added its flake attribute and its original and locked flake references. Stdout takes colour when it is a terminal and `TERM` is set to something other than `dumb`, or whatever it is when `CLICOLOR_FORCE` or `FORCE_COLOR` is set, and never while `NO_COLOR` or `NOCOLOR` is set, whatever their values. With `--json` it prints the profile's `manifest.json` instead, indented when stdout is a terminal unless `--pretty` or `--no-pretty` says otherwise, the later of them winning. A profile with no manifest holds no packages. The default profile and its link are made when they are missing, and a profile whose current generation is outside the store is refused, as for every profile command.",
       "examples": [
         {
@@ -2314,7 +2367,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Add a search path entry (repeatable), ahead of the entries of `nix-path`; `PATH` may be the URL of an archive, which is downloaded into the store and unpacked",
       "name": "--include",
@@ -2334,7 +2388,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Set `nix-path` to `ENTRIES`, separated by spaces, in place of what `nix.conf` and `NIX_PATH` gave it (repeatable, in order with `--extra-nix-path`)",
       "name": "--nix-path",
@@ -2353,7 +2408,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Add `ENTRIES`, separated by spaces, after the entries `nix-path` has (repeatable, in order with `--nix-path`)",
       "name": "--extra-nix-path",
@@ -2410,7 +2466,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Confine reads to the search path roots and what the evaluation itself writes, leaving the default search path entries out; fetch only `allowed-uris`",
       "name": "--restrict-eval",
@@ -2429,7 +2486,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Confine reads as `--restrict-eval` does, with no search path but the bundled `<nix/*>`, no `currentTime`, `currentSystem` or `storePath`, and pinned fetches only (`allowed-uris` applies only under `--restrict-eval`)",
       "name": "--pure-eval",
@@ -2448,7 +2506,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Turn pure evaluation off, which `pure-eval` may have on, and which `derivation show` has on for `--expr` whatever that says, as `nix derivation show` does; a later `--pure-eval` turns it on again",
       "name": "--impure",
@@ -2467,7 +2526,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Use the settings a flake asks for in its `nixConfig` without asking, as `accept-flake-config = true` does",
       "name": "--accept-flake-config",
@@ -2486,7 +2546,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Ask about the settings a flake asks for, as `accept-flake-config = false` does",
       "name": "--no-accept-flake-config",
@@ -2505,7 +2566,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced",
       "name": "--trace-verbose",
@@ -2524,7 +2586,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Refuse to build or substitute what a path's context names when `import` or another builtin reads the path, even an output already valid",
       "name": "--no-allow-import-from-derivation",
@@ -2543,7 +2606,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Turn on the experimental features `FEATURES` names, upstream's names separated by spaces, beside those `experimental-features` turns on: `fetch-tree` adds `builtins.fetchTree`, and `flakes`, which turns it on too, lets `builtins.getFlake` evaluate a flake, and `builtins.fetchTree`, `builtins.parseFlakeRef` and `builtins.flakeRefToString` read a GitHub, GitLab, sourcehut, path or registry reference",
       "name": "--extra-experimental-features",
@@ -2562,7 +2626,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Try this binary cache before building",
       "name": "--substituter",
@@ -2581,7 +2646,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Trust signatures by this public key (`NAME:BASE64`) from any substituter",
       "name": "--trusted-key",
@@ -2600,7 +2666,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Build from source if substitution fails",
       "name": "--fallback",
@@ -2619,7 +2686,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Substitute what a cache holds, as `substitute = true` does",
       "name": "--substitute",
@@ -2638,7 +2706,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Substitute nothing, and build each missing output, as `substitute = false` does",
       "name": "--no-substitute",
@@ -2656,7 +2725,8 @@
         "nova-nix develop",
         "nova-nix print-dev-env",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Keep the directory of a build that fails, and the rebuild of an output `--check` finds different as `PATH.check`",
       "name": "--keep-failed",
@@ -2675,7 +2745,8 @@
         "nova-nix develop",
         "nova-nix print-dev-env",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Kill a builder that has run for `N` seconds, as `timeout` does",
       "name": "--timeout",
@@ -2693,7 +2764,8 @@
         "nova-nix develop",
         "nova-nix print-dev-env",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Kill a builder that has written nothing to its log for `N` seconds, as `max-silent-time` does",
       "name": "--max-silent-time",
@@ -2863,7 +2935,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Enable sandboxing",
       "name": "--sandbox",
@@ -2882,7 +2955,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Disable sandboxing",
       "name": "--no-sandbox",
@@ -2901,7 +2975,8 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Enable sandboxing, but allow builds to disable it",
       "name": "--relaxed-sandbox",
@@ -2916,7 +2991,8 @@
         "nova-nix instantiate",
         "nova-nix build",
         "nova-nix bundle",
-        "nova-nix profile add"
+        "nova-nix profile add",
+        "nova-nix profile upgrade"
       ],
       "description": "Run system `S`'s derivations through `PATH` (repeatable), unless `S` is nova-nix's own system or one `extra-platforms` names, e.g. `x86_64-windows=/usr/bin/wine`; refused where the store is reached through a daemon",
       "name": "--exec-wrapper",
@@ -2939,9 +3015,10 @@
       "argument": null,
       "commands": [
         "nova-nix push",
-        "nova-nix profile remove"
+        "nova-nix profile remove",
+        "nova-nix profile upgrade"
       ],
-      "description": "Select every valid path except derivations, in place of `PATH...`; for `profile remove`, every package",
+      "description": "Select every valid path except derivations, in place of `PATH...`; for `profile remove` and `profile upgrade`, every package",
       "name": "--all",
       "spellings": [
         "--all"
@@ -3089,6 +3166,7 @@
       "commands": [
         "nova-nix profile add",
         "nova-nix profile remove",
+        "nova-nix profile upgrade",
         "nova-nix profile list",
         "nova-nix profile history",
         "nova-nix profile rollback",
@@ -3114,7 +3192,8 @@
     {
       "argument": "PATTERN",
       "commands": [
-        "nova-nix profile remove"
+        "nova-nix profile remove",
+        "nova-nix profile upgrade"
       ],
       "description": "Select the packages whose identifier a POSIX extended regular expression matches whole, ignoring case: for a package a flake added, its flake reference and attribute, and for any other the names of the store paths it holds, without their versions",
       "name": "--regex",
@@ -3151,6 +3230,7 @@
         "nova-nix build",
         "nova-nix store add",
         "nova-nix store gc",
+        "nova-nix profile upgrade",
         "nova-nix profile rollback",
         "nova-nix profile wipe-history",
         "nova-nix daemon install",
@@ -3256,9 +3336,10 @@
       "commands": [
         "nova-nix print-dev-env",
         "nova-nix trust",
+        "nova-nix profile upgrade",
         "nova-nix profile list"
       ],
-      "description": "Print JSON: the environment in place of the script, the profile's `manifest.json` in place of its packages' lines, or the report in place of its lines",
+      "description": "Print JSON: the environment in place of the script, the profile's `manifest.json` in place of its packages' lines, the report in place of its lines, or, for `profile upgrade` with `--dry-run`, the packages there are to upgrade",
       "name": "--json",
       "spellings": [
         "--json"
@@ -3270,6 +3351,7 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
+        "nova-nix profile upgrade",
         "nova-nix profile list"
       ],
       "description": "Indent the JSON the command prints, as when stdout is a terminal: all of `derivation show`'s output, and what `--json` prints for the others",
@@ -3284,6 +3366,7 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix derivation show",
+        "nova-nix profile upgrade",
         "nova-nix profile list"
       ],
       "description": "Print the JSON the command prints on one line, as when stdout is not a terminal: all of `derivation show`'s output, and what `--json` prints for the others",
@@ -3377,6 +3460,7 @@
         "nova-nix store optimise",
         "nova-nix profile add",
         "nova-nix profile remove",
+        "nova-nix profile upgrade",
         "nova-nix profile list",
         "nova-nix profile history",
         "nova-nix profile rollback",

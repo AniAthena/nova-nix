@@ -24,6 +24,9 @@ module Command.Target
     attributeAt,
     FlakeOutput (..),
     withFlakeOutput,
+    lockNamedFlake,
+    flakeOutputs,
+    outputAmong,
     HeldDerivation (..),
     evalTargetDerivations,
     evalTargetInstallable,
@@ -278,18 +281,33 @@ withFlakeOutput config opts storeDir store dataDir regions target action = do
 -- have is the one.
 flakeOutput :: FlakeTarget -> EvalIO FlakeOutput
 flakeOutput target = do
-  registries <- registriesFor FlagsAndGlobal <$> evalPolicy
-  callable <- openNamedFlake (ftFlake target) >>= lockedFlake registries (LockRequest Map.empty Set.empty LockUnlocked) shown
-  refuseChangedLock shown callable
-  outputs <- callableValue callable >>= outputsOf
-  (path, value) <- findAttribute (lookUpOutput outputs) shown (ftCandidates target) >>= either throwEvalError pure
-  pure (FlakeOutput callable path value)
+  callable <- openNamedFlake flake >>= lockNamedFlake flake
+  outputs <- flakeOutputs flake callable
+  outputAmong flake callable outputs (ftCandidates target)
   where
-    shown = nfShown (ftFlake target)
-    outputsOf = \case
-      VAttrs whole -> attrSetLookup "outputs" whole >>= maybe noOutputs pure
-      _ -> noOutputs
-    noOutputs = throwEvalError ("flake '" <> shown <> "' has no outputs")
+    flake = ftFlake target
+
+-- | An open flake with what its lock file locks, which has to lock what its
+-- @flake.nix@ says of its inputs.
+lockNamedFlake :: NamedFlake -> OpenFlake -> EvalIO CallableFlake
+lockNamedFlake flake open = do
+  registries <- registriesFor FlagsAndGlobal <$> evalPolicy
+  callable <- lockedFlake registries (LockRequest Map.empty Set.empty LockUnlocked) (nfShown flake) open
+  callable <$ refuseChangedLock (nfShown flake) callable
+
+-- | The cell of a flake's outputs, given what calling it takes.
+flakeOutputs :: NamedFlake -> CallableFlake -> EvalIO Thunk
+flakeOutputs flake callable =
+  callableValue callable >>= \case
+    VAttrs whole -> attrSetLookup "outputs" whole >>= maybe noOutputs pure
+    _ -> noOutputs
+  where
+    noOutputs = throwEvalError ("flake '" <> nfShown flake <> "' has no outputs")
+
+-- | The first of some attribute paths that a flake's outputs have.
+outputAmong :: NamedFlake -> CallableFlake -> Thunk -> NonEmpty T.Text -> EvalIO FlakeOutput
+outputAmong flake callable outputs =
+  findAttribute (lookUpOutput outputs) (nfShown flake) >=> either throwEvalError (pure . uncurry (FlakeOutput callable))
 
 -- | Refuse a flake, given as messages call it, whose lock file does not lock
 -- what its @flake.nix@ says of its inputs, naming what would change, since no

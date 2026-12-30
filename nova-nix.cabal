@@ -668,6 +668,7 @@ executable nova-nix
   other-modules:
     Command.NamedFlake
     Command.Profile
+    Command.ProfileUpgrade
     Command.Session
     Command.Target
     Paths_nova_nix

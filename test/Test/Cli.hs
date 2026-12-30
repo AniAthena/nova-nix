@@ -5404,6 +5404,7 @@ cliOperands name flagName = case name of
   Ref.StoreOptimiseCommand -> []
   Ref.ProfileAddCommand -> expression
   Ref.ProfileRemoveCommand -> ["hello" | flagName /= Ref.AllFlag]
+  Ref.ProfileUpgradeCommand -> ["hello" | flagName /= Ref.AllFlag] ++ ["--dry-run" | flagName == Ref.JsonFlag]
   Ref.ProfileListCommand -> []
   Ref.ProfileHistoryCommand -> []
   Ref.ProfileRollbackCommand -> []
@@ -5444,6 +5445,7 @@ cliSelects name parsed = case (name, parsed) of
   (Ref.StoreOptimiseCommand, Cli.CmdStoreOptimise) -> True
   (Ref.ProfileAddCommand, Cli.CmdProfileAdd {}) -> True
   (Ref.ProfileRemoveCommand, Cli.CmdProfileRemove {}) -> True
+  (Ref.ProfileUpgradeCommand, Cli.CmdProfileUpgrade {}) -> True
   (Ref.ProfileListCommand, Cli.CmdProfileList {}) -> True
   (Ref.ProfileHistoryCommand, Cli.CmdProfileHistory {}) -> True
   (Ref.ProfileRollbackCommand, Cli.CmdProfileRollback {}) -> True
