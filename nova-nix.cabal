@@ -214,6 +214,7 @@ library
     Nix.Fetch.WorkTree
     Nix.Fetch.Zip
     Nix.FileRead
+    Nix.FileWrite
     Nix.Flake.Ref
     Nix.Flake.Registry
     Nix.Host
@@ -485,6 +486,7 @@ library
     cbits/nn_tracker.c
     cbits/nn_winfs.c
     cbits/nn_darwinfs.c
+    cbits/nn_access_list.c
     cbits/nn_cpus.c
     cbits/nn_buildusers.c
     cbits/nn_hangup.c
@@ -757,6 +759,7 @@ test-suite nova-nix-test
     Test.FetchCache
     Test.Fetchzip
     Test.FileRead
+    Test.FileWrite
     Test.GetDrvs
     Test.Harness
     Test.Init

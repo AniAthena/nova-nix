@@ -417,6 +417,7 @@ import Test.FetchCache
   )
 import Test.Fetchzip (testFetchzipBuild, testFetchzipRoot)
 import Test.FileRead (testFileRead)
+import Test.FileWrite (testFileWrite)
 import Test.GetDrvs (testDerivedTargets, testDerivedTargetsIO, testGetDrvs, testGetDrvsIO)
 import Test.Harness (evalChild, evalChildFlag, inTestSession, inTestSessionUnder, purePolicy)
 import Test.Init (testInitIO, testInitPure)
@@ -882,6 +883,7 @@ runSuite = do
           testPushDirectory,
           testKeys,
           testFileRead,
+          testFileWrite,
           testBuildOrchestrator,
           testPassAsFile,
           testBuilderLayout,
