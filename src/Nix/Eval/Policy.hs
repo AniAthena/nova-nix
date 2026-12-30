@@ -126,6 +126,10 @@ data EvalPolicy = EvalPolicy
     epImportFromDerivation :: !ImportFromDerivation,
     -- | What a forge's revision says of the archive served of it.
     epForgeArchives :: !ForgeArchives,
+    -- | Upstream's @use-registries@: whether a flake reference that is a
+    -- flake ID, and an input that is one, are looked up in the flake
+    -- registries, which pure evaluation does not do either.
+    epUseRegistries :: !Bool,
     -- | Upstream's @experimental-features@: what reading a flake
     -- reference or a fetcher input may need.
     epExperimentalFeatures :: !FeatureSet
@@ -166,6 +170,7 @@ unrestrictedPolicy =
       epTraceVerbose = False,
       epImportFromDerivation = AllowImportFromDerivation,
       epForgeArchives = TrustForgeArchives,
+      epUseRegistries = True,
       epExperimentalFeatures = noFeatures
     }
 

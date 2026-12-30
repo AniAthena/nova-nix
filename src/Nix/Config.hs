@@ -345,6 +345,9 @@ data NixConfig = NixConfig
     -- or an absolute path, none when empty
     -- ('Nix.Flake.Registry.globalRegistrySource').
     ncFlakeRegistry :: !ByteString,
+    -- | Upstream's @use-registries@: whether a flake reference is looked up in
+    -- the flake registries.
+    ncUseRegistries :: !Bool,
     -- | Upstream's @allowed-impure-host-deps@, as bytes.  Its default is
     -- macOS's alone, the caller's to apply.
     ncAllowedImpureHostDeps :: !StringSetValue,
@@ -498,6 +501,7 @@ defaultNixConfigFor host =
       ncBashPromptPrefix = "",
       ncBashPromptSuffix = "",
       ncFlakeRegistry = defaultFlakeRegistry,
+      ncUseRegistries = True,
       ncAllowedImpureHostDeps = StringSetValue KeepsDefault Set.empty,
       ncDarwinLogSandboxViolations = False,
       ncExtraPlatforms = StringSetValue KeepsDefault Set.empty,
@@ -1263,6 +1267,7 @@ resolveName name = case baseSetting name of
       | n == restrictEvalKey = Just (BoolSetting RestrictEvalField)
       | n == pureEvalKey = Just (BoolSetting PureEvalField)
       | n == traceVerboseKey = Just (BoolSetting TraceVerboseField)
+      | n == useRegistriesKey = Just (BoolSetting UseRegistriesField)
       | n == allowImportFromDerivationKey = Just (BoolSetting AllowImportFromDerivationField)
       | n == traceImportFromDerivationKey = Just (BoolSetting TraceImportFromDerivationField)
       | n == trustTarballsFromGitForgesKey = Just (BoolSetting TrustTarballsFromGitForgesField)
@@ -1353,6 +1358,7 @@ data BoolField
   | RestrictEvalField
   | PureEvalField
   | TraceVerboseField
+  | UseRegistriesField
   | AllowImportFromDerivationField
   | TraceImportFromDerivationField
   | TrustTarballsFromGitForgesField
@@ -1532,6 +1538,7 @@ boolFieldKey AlwaysAllowSubstitutesField = alwaysAllowSubstitutesKey
 boolFieldKey RestrictEvalField = restrictEvalKey
 boolFieldKey PureEvalField = pureEvalKey
 boolFieldKey TraceVerboseField = traceVerboseKey
+boolFieldKey UseRegistriesField = useRegistriesKey
 boolFieldKey AllowImportFromDerivationField = allowImportFromDerivationKey
 boolFieldKey TraceImportFromDerivationField = traceImportFromDerivationKey
 boolFieldKey TrustTarballsFromGitForgesField = trustTarballsFromGitForgesKey
@@ -1555,6 +1562,7 @@ getBool AlwaysAllowSubstitutesField = Just . ncAlwaysAllowSubstitutes
 getBool RestrictEvalField = Just . ncRestrictEval
 getBool PureEvalField = Just . ncPureEval
 getBool TraceVerboseField = Just . ncTraceVerbose
+getBool UseRegistriesField = Just . ncUseRegistries
 getBool AllowImportFromDerivationField = Just . ncAllowImportFromDerivation
 getBool TraceImportFromDerivationField = Just . ncTraceImportFromDerivation
 getBool TrustTarballsFromGitForgesField = Just . ncTrustTarballsFromGitForges
@@ -1576,6 +1584,7 @@ setBool AlwaysAllowSubstitutesField v config = config {ncAlwaysAllowSubstitutes 
 setBool RestrictEvalField v config = config {ncRestrictEval = v}
 setBool PureEvalField v config = config {ncPureEval = v}
 setBool TraceVerboseField v config = config {ncTraceVerbose = v}
+setBool UseRegistriesField v config = config {ncUseRegistries = v}
 setBool AllowImportFromDerivationField v config = config {ncAllowImportFromDerivation = v}
 setBool TraceImportFromDerivationField v config = config {ncTraceImportFromDerivation = v}
 setBool TrustTarballsFromGitForgesField v config = config {ncTrustTarballsFromGitForges = v}
@@ -1662,18 +1671,24 @@ resolveConfigWarnings :: [ConfigAssignment] -> ([Text], Either Text NixConfig)
 resolveConfigWarnings = applyWithWarnings defaultNixConfig
 
 -- | Apply assignments onto a configuration in order, with the warnings
--- each gives ('resolveConfigWarnings').  The one setting a feature gates
--- so far is @flake-registry@, which @flakes@ gates (2.24.14 and 2.36.0).
+-- each gives ('resolveConfigWarnings').  The settings a feature gates so
+-- far are @flake-registry@ and @use-registries@, which @flakes@ gates.
 applyWithWarnings :: NixConfig -> [ConfigAssignment] -> ([Text], Either Text NixConfig)
 applyWithWarnings config [] = ([], Right config)
 applyWithWarnings config (assignment@(ConfigAssignment name value) : rest) = case resolveName name of
-  Just (BytesSetting FlakeRegistryField, _)
-    | not (featureEnabled flakesFeature (ncExperimentalFeatures config)) -> continue [ignored flakeRegistryKey flakesFeature] (Right config)
+  Just (setting, _)
+    | Just key <- ofFlakes setting,
+      not (featureEnabled flakesFeature (ncExperimentalFeatures config)) ->
+        continue [ignored key flakesFeature] (Right config)
   Just (FeaturesSetting, _) -> continue (featureSetWarnings (parseFeatures value)) (applyAssignment config assignment)
   _ -> continue [] (applyAssignment config assignment)
   where
     continue said (Left refusal) = (said, Left refusal)
     continue said (Right applied) = first (said ++) (applyWithWarnings applied rest)
+    ofFlakes = \case
+      BytesSetting FlakeRegistryField -> Just flakeRegistryKey
+      BoolSetting UseRegistriesField -> Just useRegistriesKey
+      _ -> Nothing
     ignored key feature = "Ignoring setting '" <> TE.decodeUtf8 key <> "' because experimental feature '" <> featureName feature <> "' is not enabled"
 
 -- ---------------------------------------------------------------------------
@@ -1877,6 +1892,7 @@ boolCarriage AlwaysAllowSubstitutesField = everySystem
 boolCarriage RestrictEvalField = ClientsOwn
 boolCarriage PureEvalField = ClientsOwn
 boolCarriage TraceVerboseField = ClientsOwn
+boolCarriage UseRegistriesField = ClientsOwn
 boolCarriage AllowImportFromDerivationField = ClientsOwn
 boolCarriage TraceImportFromDerivationField = ClientsOwn
 boolCarriage TrustTarballsFromGitForgesField = ClientsOwn
@@ -2105,6 +2121,9 @@ bashPromptSuffixKey = "bash-prompt-suffix"
 -- gates.
 flakeRegistryKey :: ByteString
 flakeRegistryKey = "flake-registry"
+
+useRegistriesKey :: ByteString
+useRegistriesKey = "use-registries"
 
 -- | Upstream's default @flake-registry@ (2.24.14 and 2.36.0).
 defaultFlakeRegistry :: ByteString
