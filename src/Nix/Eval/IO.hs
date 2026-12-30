@@ -24,6 +24,7 @@ module Nix.Eval.IO
     runEvalIOTraced,
     failureRaised,
     foldHostProgram,
+    wrapIO,
 
     -- * What a session fetched
     SessionFetches,
