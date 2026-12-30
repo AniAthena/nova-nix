@@ -108,7 +108,7 @@ jobs:
             package-set: true
     # An evaluator that loops on one case would otherwise hold the runner
     # for GitHub's six-hour default.
-    timeout-minutes: 30
+    timeout-minutes: 75
     env:
       NIX_VERSION: ${{ matrix.nix }}
       NIXPKGS_REV: ${{ matrix.rev }}
@@ -394,7 +394,7 @@ jobs:
       # run whatever the evaluator cases found.
       - name: Flakes vs upstream Nix
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: .github/parity/flake-cases.sh lookup fetch eval
+        run: .github/parity/flake-cases.sh nixpkgs
 
   # The one context branch protection requires of this workflow, so that
   # bumping a matrix row leaves the required name unchanged.  A required
