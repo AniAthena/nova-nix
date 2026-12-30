@@ -586,8 +586,10 @@ passed to its outputs as upstream passes them. These differ:
   source, what it fetches by a hash or a revision, and what it copies to the
   store itself. It fetches nothing else, a search path entry among them, and
   builds nothing. Upstream lets it do all that the evaluation may
-- a path in the `nixConfig` of a flake is not copied to the store when the flake
-  is read, as it is by upstream
+- a path in the `nixConfig` of a flake is copied to the store for a command that
+  uses the setting, and only from the flake's source, where a link is followed.
+  Upstream copies it whenever the flake is read, from anywhere, and a link as a
+  link
 - a `flake.nix` that is a link to `/real.nix`, or that climbs above the flake's
   source with `..`, is the file that is there if the source is the whole file
   system. Upstream looks for that file on the host
