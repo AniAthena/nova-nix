@@ -700,6 +700,7 @@ executable nova-nix
     Command.FlakeTemplate
     Command.Locking
     Command.NamedFlake
+    Command.Profile
     Command.Registries
     Command.Session
     Command.Target
