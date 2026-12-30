@@ -238,6 +238,7 @@ library
     Nix.Flake.Registry
     Nix.Flake.Settings
     Nix.Flake.WorkTree
+    Nix.Flake.Show
     Nix.Host
     Nix.WindowsName
     Nix.HostPath
