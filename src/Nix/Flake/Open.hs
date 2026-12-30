@@ -44,10 +44,11 @@ import Nix.Eval (GitRemote (..), MonadEval (..), PathExistence (..), decodedText
 import Nix.Eval.Policy (hostPathRules)
 import Nix.Eval.RealiseContext (PendingOrigin (..))
 import Nix.Eval.TreeFile (pathOfTree, treeFile, treeImport)
-import Nix.Eval.TreePath (SourceTree (..), TreeLinks (..), TreePath, belowDirectory, shownTreePath, treeDirectory, treePathFrom, treePathOf, treePathText, treePathValue)
+import Nix.Eval.TreePath (SourceTree (..), TreeLinks (..), TreePath, belowDirectory, shownTreePath, treeDirectory, treePathFrom, treePathNames, treePathOf, treePathText, treePathValue)
 import Nix.Eval.Types (ShownFile (..), bytesToTextLossy)
 import Nix.Fetch.Attrs (AttrValue (..), Attrs)
 import Nix.Fetch.Input (FetchedInput (..), Input (..), Scheme (..), finalInput, inputToUrlString, lockedInput)
+import Nix.Fetch.WorkTree (WorkTreeNode (..))
 import Nix.Flake.Call (FlakePlace (..), FlakeTree (..))
 import Nix.Flake.Directory (flakeFileName)
 import Nix.Flake.File (ConfigSetting (..), FlakeFile (..), FlakeSetting (..), FlakeSource (..), readFlakeFile)
@@ -225,10 +226,12 @@ flakeSettings flake = traverse $ \case
     tree = fsTree (flSource (ofLocation flake))
 
 -- | What is wrong with a file that is not in the tree of a repository's
--- checked out files: Git may not track it, or there is none.
+-- checked out files: Git may not track it, or there is none.  The repository
+-- is looked at as its fetch does, whatever paths evaluation may read, since a
+-- command reads a flake in pure evaluation.
 untrackedFile :: (MonadEval m) => TreePath -> Text -> m Text
 untrackedFile file repository = do
-  exists <- doesPathExist ExistsAsEntry (repository <> "/" <> name)
+  exists <- (/= NodeNone) <$> workTreeNode repository (map TE.encodeUtf8 (treePathNames file))
   pure $
     if exists
       then "Path '" <> escapedControls name <> "' in the repository " <> quoted repository <> " is not tracked by Git." <> command
