@@ -193,7 +193,7 @@ import Nix.Eval.CallDepth (CallDepth, defaultMaxCallDepth, enterCallFrame, topLe
 import Nix.Eval.CanonPath (canonPathValue)
 import Nix.Eval.Compile (BcCaptureInfo (..), BcCapturedSlots (..), compileExpr, compileParsed, decodeBcFormals, foldBcCapturedSlots, formalDefaultFromWords, formalDefaultWords)
 import Nix.Eval.EvalFormals (EvalFormal (..), EvalFormals (..))
-import Nix.Eval.Policy (EvalPolicy (..), unrestrictedPolicy)
+import Nix.Eval.Policy (EvalPolicy (..), LinkRead (..), unrestrictedPolicy)
 import Nix.Eval.RealiseContext (ContextRefusal, PendingOrigin)
 import Nix.Eval.SourcePos (PosIdx, noPos)
 import Nix.Eval.Symbol (Symbol (..), invalidSymbolId, symbolIntern, symbolText)
@@ -1697,6 +1697,11 @@ class (MonadCData m) => MonadEval m where
 
   importFile :: Text -> m NixValue
 
+  -- | The link at a path of a source tree, as a path value, where no
+  -- directory on the way is a link ('Nix.Eval.TreePath.readTreeTarget').
+  -- Where nothing is, there is no link.
+  treeLinkAt :: Text -> m LinkRead
+
   -- | Look up an environment variable by the bytes of its name, answering
   -- the bytes of its value, or @""@ if unset.
   getEnvVar :: ByteString -> m ByteString
@@ -2218,6 +2223,7 @@ instance MonadEval PureEval where
   listDirectory _ = throwEvalError "builtins.path: a filtered copy is not available in pure evaluation"
   readDirEntries _ = throwEvalError "builtins.readDir: not available in pure evaluation"
   importFile _ = throwEvalError "import: not available in pure evaluation"
+  treeLinkAt _ = pure NoLink
   getEnvVar _ = pure ""
   getCurrentTime = pure 0
   currentDirectory = throwEvalError "currentDirectory: not available in pure evaluation"

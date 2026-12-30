@@ -83,6 +83,8 @@ library
     Nix.Eval.CanonPath
     Nix.Eval.Context
     Nix.Eval.DirEntry
+    Nix.Eval.TreeFile
+    Nix.Eval.TreePath
     Nix.Eval.Types
     Nix.Eval.IO
     Nix.Eval.Policy
@@ -221,6 +223,7 @@ library
     Nix.Flake.Ref
     Nix.Flake.Registry
     Nix.Host
+    Nix.WindowsName
     Nix.HostPath
     Nix.Process
     Nix.Profile.Generation
@@ -798,6 +801,7 @@ test-suite nova-nix-test
     Test.SyscallFilter
     Test.SystemTrust
     Test.Timeout
+    Test.TreePath
     Test.TreeRemoval
     Test.TreeWalk
     Test.Trust
