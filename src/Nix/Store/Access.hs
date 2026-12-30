@@ -588,6 +588,9 @@ module Nix.Store.Access
     addLinkReading,
     letServiceReadLink,
 
+    -- * The list of a file that is replaced
+    copyFileList,
+
     -- * The Windows access control list
     Sid,
     sidFromText,
@@ -5538,6 +5541,13 @@ letServiceReadLink link = either unread void <$> try (tryNodeAtAs (accessReadAtt
           | isLink -> editNodeList addLinkReading ListingApply link handle
           | otherwise -> pure (Left (link <> " is not a link"))
 
+copyFileList from to = do
+  descriptor <- withNodeAtAs (accessReadAttributes .|. accessReadControl) from (nodeSecurity from)
+  case editDacl Just descriptor of
+    Right (ListingWritten list) -> withNodeAtAs (accessReadAttributes .|. writeDac) to (\(Node raw) -> putBackSecurity to raw list)
+    -- A file with no list is one that every account may change.
+    _ -> pure ()
+
 -- | Run an action on the store's directory, open without following a link,
 -- where it still has the owner and access list 'resetStoreDirectory' gave
 -- it for these groups, with or without the entry of the builds' containers'
@@ -5583,6 +5593,8 @@ containerListingChanges _ _ = pure (Right [])
 changeContainerListing _ _ = pure (Right ())
 
 letServiceReadLink _ = pure (Right ())
+
+copyFileList _ _ = pure ()
 
 #endif
 
@@ -5814,6 +5826,14 @@ addLinkReading descriptor
 -- the server as the computer, so an entry for its account does nothing there.
 -- On POSIX it does nothing.
 letServiceReadLink :: FilePath -> IO (Either String ())
+
+-- | Give the file at the second path the access list of the file at the
+-- first: its entries, each inherited or the file's own as it is there, and
+-- whether it takes entries from the folder.  The owner stays.  Neither path
+-- is followed where it is a link.  A file with no list, as on a volume that
+-- keeps none, leaves the other the list its folder gave it.  On POSIX it does
+-- nothing.
+copyFileList :: FilePath -> FilePath -> IO ()
 
 -- ---------------------------------------------------------------------------
 -- Win32 numbers
