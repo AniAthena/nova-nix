@@ -672,6 +672,7 @@ executable nova-nix
     Command.Flake
     Command.FlakeCheck
     Command.FlakeSettings
+    Command.FlakeShow
     Command.Locking
     Command.NamedFlake
     Command.Registries

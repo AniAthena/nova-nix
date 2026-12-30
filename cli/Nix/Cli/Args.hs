@@ -64,7 +64,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word32)
 import Nix.Builder.Sandbox (SandboxMode (..))
-import Nix.Cli.Flake (FlakeCommand, evaluatesOutputs, flakeArgument, flakeCommands, flakeLocker)
+import Nix.Cli.Flake (FlakeCommand, evaluatesOutputs, flakeArgument, flakeCommands, flakeLocker, usesNixConfig)
 import Nix.Cli.JsonLayout (JsonLayout (..), layoutFlag)
 import Nix.Cli.Locking (LockFlag, lockFlag)
 import Nix.Cli.RegistryFlag (RegistryFlag, registryFlag)
@@ -1198,11 +1198,11 @@ parseArgsMatching matching = refuseFlakeArguments <=< go (CliOpts [] [] Map.empt
     goDerivation _ (sub : _) = Left ("unknown derivation subcommand: " ++ sub ++ " (expected: show)")
     -- Sub-parser for the commands under flake: the flags they share with
     -- others, and what each reads itself ('flakeArgument').
-    goFlake _ [] = Left "flake: expected a subcommand (lock, update or check)"
+    goFlake _ [] = Left "flake: expected a subcommand (lock, update, check or show)"
     goFlake opts (flag : _) | Just answer <- answered flag = Right opts {optCommand = answer}
     goFlake opts (sub : rest) = case lookup sub flakeCommands of
       Just command -> goFlakeCommand command opts rest
-      Nothing -> Left ("unknown flake subcommand: " ++ sub ++ " (expected: lock, update or check)")
+      Nothing -> Left ("unknown flake subcommand: " ++ sub ++ " (expected: lock, update, check or show)")
     goFlakeCommand command opts [] = Right opts {optCommand = CmdFlake command}
     goFlakeCommand _ opts (flag : _) | Just answer <- answered flag = Right opts {optCommand = answer}
     goFlakeCommand command opts ("--store" : dir : rest) =
@@ -1210,7 +1210,10 @@ parseArgsMatching matching = refuseFlakeArguments <=< go (CliOpts [] [] Map.empt
     goFlakeCommand command opts (flag : features : rest)
       | flag == extraFeaturesFlag = goFlakeCommand command (withFeatures features opts) rest
     goFlakeCommand command opts (flag : rest)
-      | Just accepts <- acceptFlakeConfigFlag flag = goFlakeCommand command (opts {optAcceptFlakeConfig = Just accepts}) rest
+      | Just accepts <- acceptFlakeConfigFlag flag =
+          if usesNixConfig command
+            then goFlakeCommand command (opts {optAcceptFlakeConfig = Just accepts}) rest
+            else Left ("this command uses nothing of a flake's nixConfig, so it does not take " ++ flag)
     goFlakeCommand command opts args
       | evaluatesOutputs command,
         Just (change, rest) <- evaluationFlag args <|> builderFlag args =
