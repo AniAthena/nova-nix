@@ -6119,6 +6119,7 @@ testNixConfig = do
                   ("trace-verbose", "true"),
                   ("allow-import-from-derivation", "false"),
                   ("trace-import-from-derivation", "true"),
+                  ("trust-tarballs-from-git-forges", "false"),
                   ("bash-prompt", "p"),
                   ("bash-prompt-prefix", "p"),
                   ("bash-prompt-suffix", "p"),
