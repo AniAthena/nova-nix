@@ -42,6 +42,7 @@ module Nix.Expr.Resolve
     -- * The names bound around every expression
     staticGlobalNames,
     impureOnlyGlobalNames,
+    fetchTreeGlobalName,
   )
 where
 
@@ -518,6 +519,11 @@ staticGlobalNames =
 -- them there as an undefined variable.
 impureOnlyGlobalNames :: Set Text
 impureOnlyGlobalNames = Set.fromList ["__currentSystem", "__currentTime"]
+
+-- | The global upstream's base environment holds only while an experimental
+-- feature is on, so binding rejects it otherwise.
+fetchTreeGlobalName :: Text
+fetchTreeGlobalName = "fetchTree"
 
 -- | Build a 'LexicalScope' from lambda formals.
 --

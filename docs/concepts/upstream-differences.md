@@ -501,12 +501,12 @@ GitLab owner can be `%2F` in `access-tokens` too.
 ### What nova-nix does not implement
 
 - Flakes, `nix-shell` and `nix-env`, `nix profile upgrade`, and
-  `builtins.fetchMercurial`.
+  `builtins.fetchMercurial` and the Mercurial inputs of `builtins.fetchTree`.
 - The checks of a build's outputs ([Builds](#builds)).
 - Content-addressed and impure derivations (`__contentAddressed` and
   `__impure`), which are refused.
-- `lfs = true` in `builtins.fetchGit`, and its check of a commit's signature,
-  which are refused.
+- `lfs = true` in `builtins.fetchGit` and `builtins.fetchTree`, and their check
+  of a commit's signature, which are refused.
 - Builds on other machines (`builders`), and more than one build at a time in
   one command (`max-jobs`).
 - A sandbox on Windows for a process that cannot start a build as another

@@ -308,17 +308,20 @@ testAccessTokensCLI = do
         ]
       replaced = ["nix_config", "nix_cache_home", "ssl_cert_file", "ssl_cert_dir", "http_proxy", "https_proxy", "all_proxy", "no_proxy"]
   bracket_ (forceRemoveIfExists root) (forceRemoveIfExists root) . withTunnelServer answer $ \proxy -> do
-    -- A run that reads a file of the flake, with its store and its cache in
-    -- the directory named, and the requests it made.
-    let reading flake name tokens = do
+    -- A run that evaluates what the arguments give, with its store and its
+    -- cache in the directory named, and the requests it made.
+    let evaluating arguments name tokens = do
           modifyIORef' seen (const [])
           (code, out, err) <-
             Proc.readCreateProcessWithExitCode
-              ((Proc.proc exe ["eval", "--store", root </> name </> "store", "-I", "p=flake:" <> flake, "--expr", "builtins.readFile <p/f>"]) {Proc.env = Just (set proxy name tokens ++ filter ((`notElem` replaced) . map toLower . fst) ambient)})
+              ((Proc.proc exe (["eval", "--store", root </> name </> "store"] ++ arguments)) {Proc.env = Just (set proxy name tokens ++ filter ((`notElem` replaced) . map toLower . fst) ambient)})
               ""
           requests <- reverse <$> readIORef seen
           pure ((code, lines out, err), requests)
+        -- One that reads a file of the flake.
+        reading flake = evaluating ["-I", "p=flake:" <> flake, "--expr", "builtins.readFile <p/f>"]
         contents = (ExitSuccess, ["\"private\\n\""], "")
+        withTheToken = [("api.github.com", page, Just header), ("api.github.com", archive, Just header), ("codeload.github.com", temporary, Nothing)]
         own = reading "github:owner/repo"
         -- A run refused for the page it asked for, which is said in full, and
         -- which holds no token.
@@ -330,13 +333,15 @@ testAccessTokensCLI = do
             `andThen` allFailures [if text `isInfixOf` err then Fail ("the refusal shows the token: " <> T.pack err) else Pass | text <- [BS8.unpack secret, "wr0ng"]]
     withToken <- own "own" ("github.com/owner=" <> BS8.unpack secret)
     withoutToken <- own "own" ""
+    ofTree <- evaluating ["--expr", "builtins.readFile \"${builtins.fetchTree { type = \"github\"; owner = \"owner\"; repo = \"repo\"; }}/f\""] "tree" ("github.com/owner=" <> BS8.unpack secret)
     another <- own "another" ""
     wrong <- own "wrong" "github.com=wr0ng"
     ofNoKind <- reading "gitlab:owner/repo?host=github.com" "kind" ("github.com=" <> BS8.unpack secret)
     holding <- filesHolding secret root
     sequence
       [ runTest "a private repository of GitHub's is fetched with the token, through the API, and the host its archive is at is not shown it" $
-          assertEqual "run" (contents, [("api.github.com", page, Just header), ("api.github.com", archive, Just header), ("codeload.github.com", temporary, Nothing)]) withToken,
+          assertEqual "run" (contents, withTheToken) withToken,
+        runTest "fetchTree fetches one the same way" $ assertEqual "run" (contents, withTheToken) ofTree,
         runTest "what the token fetched is there for a later run of the same user's without it, with no request" $
           assertEqual "run" (contents, []) withoutToken,
         runTest "a user with no token is told the repository is not there" $ refused [] ("api.github.com" <> page) Nothing another,
