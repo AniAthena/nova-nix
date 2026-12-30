@@ -429,6 +429,7 @@ import Test.FlakeCli
   ( testFlakeArguments,
     testFlakeBuildCLI,
     testFlakeEvalCLI,
+    testFlakeProfileCLI,
     testFlakeSettingsCLI,
     testFlakeShellCLI,
   )
@@ -970,6 +971,7 @@ runSuite = do
           testFlakeBuildCLI,
           testFlakeShellCLI,
           testFlakeSettingsCLI,
+          testFlakeProfileCLI,
           testFlakeAttributes,
           testSuggestions,
           testTarReader,
