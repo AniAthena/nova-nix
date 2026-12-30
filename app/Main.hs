@@ -290,7 +290,7 @@ import Nix.Develop.Shell
     shellModeFor,
     shellProgramFor,
   )
-import Nix.Environment (EnvLookup (..), argumentBytes, lookupEnvBytes, readOnce)
+import Nix.Environment (EnvLookup (..), argumentBytes, lookupEnvBytes, readOnce, useUtf8Names)
 import Nix.ErrorText (errorPrefix, errorReport, reportUnder)
 import Nix.Eval
   ( AttrSet,
@@ -696,6 +696,8 @@ corepkgsDirBytes dataDir =
 -- nothing.  Any other command runs as 'runCommand' says.
 main :: IO ()
 main = do
+  -- Before the arguments are read, which are names too.
+  useUtf8Names
   args <- getArgs
   case selfDeleteFinish args of
     -- The copy that deletes an uninstalled program reads nothing and sets
