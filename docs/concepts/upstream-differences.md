@@ -593,10 +593,9 @@ any commit of some files alone; after a conflict of another command, such as a
 rebase, the new lock file is committed. Upstream makes the file known to Git
 again, which ends the conflict without a lock file, and the next commit has none.
 
-`flake check`, `flake lock`, `flake show` and `flake update` do not take the
-flags that upstream deprecates. `flake update` does what `--recreate-lock-file`
-and `--update-input` do, and `use-registries = false` what `--no-registries`
-does.
+The commands on a flake do not take the flags that upstream deprecates.
+`flake update` does what `--recreate-lock-file` and `--update-input` do, and
+`use-registries = false` what `--no-registries` does.
 
 ### Evaluating a flake
 
@@ -709,10 +708,21 @@ also reads the setting `keep-going` from `nix.conf`.
 `builtins.fetchurl` whose file has another hash than the one given, where
 upstream leaves that package out.
 
+### What is known of a flake
+
+`flake metadata` writes the description of a flake and the names of its inputs
+with the same escapes, a line feed among them, so that a description is always
+one line. Upstream writes them as they are.
+
+Where the revisions of a flake cannot be counted, as in a shallow clone,
+`flake metadata` prints the reason alone. Upstream prints the lines before the
+count first.
+
 ### What nova-nix does not implement
 
-- The flake commands other than `flake check`, `flake lock`, `flake show` and
-  `flake update`, `nix-shell` and `nix-env`, and `nix profile upgrade`.
+- The flake commands other than `flake check`, `flake lock`, `flake metadata`,
+  `flake show` and `flake update`, `nix-shell` and `nix-env`, and
+  `nix profile upgrade`.
 - `builtins.fetchMercurial`, and the Mercurial inputs of `builtins.fetchTree`
   and of flakes.
 - The checks of a build's outputs ([Builds](#builds)).
