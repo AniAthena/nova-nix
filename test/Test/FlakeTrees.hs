@@ -1,14 +1,23 @@
 -- | What the commands on a flake's trees work out without fetching or running
--- anything: what is cloned, what changed in a work tree, and the store path of
--- a locked input.
+-- anything: what is cloned, what Git is told, what changed in a work tree,
+-- and the store path of a locked input.
 module Test.FlakeTrees (testFlakeTrees) where
 
+import Control.Exception (AsyncException (..), throwIO, try)
+import Control.Monad.Except (runExceptT)
+import Control.Monad.Trans (lift)
+import Control.Monad.Writer.Strict (Writer, runWriter, tell)
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
+import Data.Either (isLeft)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Nix.Eval.Policy (ForgeArchives (..), PathRules (..))
+import Nix.Eval.Types (InputStream (..), ProgramResult (..))
 import Nix.ExperimentalFeature (parseFeatures)
 import Nix.Fetch.Input (InputContext (..), TreeRequirement (..))
 import Nix.Fetch.Url (Checked, runChecked)
@@ -17,10 +26,15 @@ import Nix.Flake.Archive (inputsWithTrees, lockedStorePath)
 import Nix.Flake.Clone (CloneSource (..), checkCopied, cloneArguments, cloneSource)
 import Nix.Flake.Lock (nodeKeyText, readLockFile)
 import Nix.Flake.Ref (FlakeRef (..), parseFlakeRef)
+import Nix.Flake.Template.Host (newFileWith)
+import Nix.Flake.WorkTree (GitRunner, trackFiles)
 import Nix.Store (CaseSensitivity (..))
 import Nix.Store.Path (defaultStoreDir, storePathToText)
 import NovaCache.NAR (NarEntry (..))
-import Test.Harness (assertEqual, runTest)
+import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory)
+import System.FilePath ((</>))
+import qualified System.OsPath as OP
+import Test.Harness (andThen, assertEqual, forceRemoveIfExists, runTest, runTestM)
 
 -- | A context with flakes on, under POSIX paths.
 flakesOn :: InputContext
@@ -71,6 +85,43 @@ testFlakeTrees = do
           [checkCopied sensitivity (NarDirectory [("d", NarDirectory [("make\ESCfile", NarRegular False ""), ("MAKE\ESCfile", NarRegular False "")])]) | sensitivity <- [CaseInsensitive, CaseSensitive]],
       runTest "neither the repository nor the directory is an option of Git's" $
         assertEqual "arguments" [["clone", "--", "-r", "-d"], ["clone", "--branch", "b", "--", "r", "d"]] [cloneArguments "-r" Nothing "-d", cloneArguments "r" (Just "b") "d"],
+      runTest "Git is asked whether it takes the files the index has not, and told of those that are there in the end, by its input" $
+        assertEqual
+          "runs"
+          ( Right (),
+            [ (["ls-files", "-z"], ""),
+              (["add", "--intent-to-add", "--dry-run", "--ignore-missing", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], named ["*", ":/x", "-f\255"]),
+              (["written"], ""),
+              (["add", "--intent-to-add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], named ["*", "-f\255"])
+            ]
+          )
+          (tracking (const 0) ["*", "known", ":/x", "-f\255", "in\nconflict"] ["*", "known", "-f\255"]),
+      runTest "it is not told of files it knows, nor of any where it refuses one" $
+        assertEqual "known" (Right (), [["ls-files", "-z"], ["written"]]) (map fst <$> tracking (const 0) ["known"] ["known"])
+          `andThen` assertEqual "refused" (Left "program \"git\" failed with exit code 128", ["ls-files", "add"]) (concatMap (take 1 . fst) <$> tracking (\arguments -> if "--dry-run" `elem` arguments then 128 else 0) ["x"] ["x"]),
+      runTestM "a file that is not filled to its end is removed, and its failure is a write's" $ do
+        base <- (</> "nova-nix-test-new-file") <$> getTemporaryDirectory
+        forceRemoveIfExists base
+        createDirectoryIfMissing True base
+        let at name = OP.encodeFS (base </> name)
+            making name fill = at name >>= \path -> newFileWith path (\handle -> BS.hPut handle "part" *> fill)
+            there name = doesFileExist (base </> name)
+            within = T.replace "\\" "/" . T.replace (T.pack base) "BASE"
+        failed <- making "failed" (ioError (userError "full"))
+        interrupted <- try (making "interrupted" (throwIO UserInterrupt))
+        whole <- making "whole" (pure ())
+        taken <- making "whole" (ioError (userError "not asked"))
+        nowhere <- making ("a\ESC[2J" </> "b") (pure ())
+        left <- traverse there ["failed", "interrupted", "whole"]
+        kept <- BS.readFile (base </> "whole")
+        forceRemoveIfExists base
+        pure $
+          assertEqual "failed" (Left "writing file \"BASE/failed\": full") (first within failed)
+            `andThen` assertEqual "interrupted" (Left UserInterrupt) (interrupted :: Either AsyncException (Either Text ()))
+            `andThen` assertEqual "whole" (Right (), True) (whole, isLeft taken)
+            `andThen` assertEqual "opening" True (either (\why -> "opening file \"" `T.isPrefixOf` why && "a\\u001b[2J" `T.isInfixOf` why) (const False) nowhere)
+            `andThen` assertEqual "left" [False, False, True] left
+            `andThen` assertEqual "contents" "part" kept,
       runTest "the files that changed in a work tree are those that differ from the commit, and the deleted ones those that are gone from it" $
         assertEqual
           "paths"
@@ -93,6 +144,19 @@ testFlakeTrees = do
         assertEqual "keys" (Right ["leaf"]) (map nodeKeyText . Map.keys . inputsWithTrees flakesOn <$> fst (runChecked (readLockFile flakesOn "flake.lock" relativeLock)))
     ]
   where
+    named = foldMap (\file -> ":(literal)" <> file <> "\0")
+    -- What Git is run with as files are made known to it, given the status of
+    -- each run, the files that are to be written and those that are.
+    tracking :: ([Text] -> Int) -> [ByteString] -> [ByteString] -> (Either Text (), [([Text], ByteString)])
+    tracking status files written = runWriter . runExceptT $ do
+      track <- trackFiles (git status) files
+      lift (tell [(["written"], "")])
+      track written
+    git :: ([Text] -> Int) -> GitRunner (Writer [([Text], ByteString)])
+    git status arguments input = Right (ProgramResult (status arguments) "known\0in\nconflict\0in\nconflict\0" "") <$ tell [(arguments, given input)]
+    given input = case input of
+      WrittenInput bytes -> bytes
+      InheritedInput -> "this process's own"
     cloned = ofReference (cloneSource flakesOn . flakeInput)
     hash = TE.decodeUtf8Lenient commit
     entries = [IndexEntry mode object 0 False False [name] | (name, mode, object) <- [("added", 0o100644, "1"), ("changed", 0o100644, "1"), ("gone", 0o100644, "1"), ("module", 0o160000, "1"), ("same", 0o100644, "1"), ("staged", 0o100644, "2")]]

@@ -14,6 +14,9 @@ module Nix.Flake.WorkTree
     gitResult,
     literally,
     pathArgument,
+
+    -- * Files of a work tree
+    trackFiles,
   )
 where
 
@@ -22,6 +25,8 @@ import Control.Monad.Except (ExceptT (..), liftEither, runExceptT, throwError)
 import Control.Monad.Trans (lift)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
+import qualified Data.Set as Set
+import Data.String (IsString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -56,13 +61,32 @@ gitFailed status = "program \"git\" failed with exit code " <> T.pack (show stat
 -- | The file at a path from the top of a work tree, as an argument of a
 -- command that reads patterns.  An option of Git's that turns patterns off
 -- would do so for every Git that a hook of the repository runs, too.
-literally :: Text -> Text
+literally :: (IsString path, Semigroup path) => path -> path
 literally = (":(literal)" <>)
 
 -- | A path as an argument of a program, refused where it cannot be one.
 pathArgument :: OsPath -> Either Text Text
 pathArgument path =
   maybe (Left ("the path '" <> hostPathText path <> "' is not valid UTF-8")) Right (hostPathBytes path >>= either (const Nothing) Just . TE.decodeUtf8')
+
+-- | Ask Git whether it takes files that are about to be written, each by its
+-- path from the directory Git runs in, and give what makes those known to it
+-- that are there in the end.  Their content is left out, and one that Git is
+-- told to ignore is made known too.  One that the index has is known already,
+-- and adding it again would end a conflict it is in with nothing in its place.
+--
+-- The names may be someone else's, so none is an argument of Git's: it reads
+-- them from its input, however many there are.  That takes Git 2.25.
+trackFiles :: (Monad m) => GitRunner m -> [ByteString] -> ExceptT Text m ([ByteString] -> ExceptT Text m ())
+trackFiles git planned = do
+  tracked <- Set.fromList . BS.split 0 <$> gitSaid git ["ls-files", "-z"]
+  let adding flags files = case filter (`Set.notMember` tracked) files of
+        [] -> pure ()
+        unknown -> do
+          status <- resultStatus <$> ExceptT (git (["add", "--intent-to-add"] ++ flags ++ ["--force", "--pathspec-from-file=-", "--pathspec-file-nul"]) (WrittenInput (foldMap ((<> "\0") . literally) unknown)))
+          unless (status == 0) $ throwError (gitFailed status)
+  -- Git refuses to add what is in a submodule.
+  adding [] <$ adding ["--dry-run", "--ignore-missing"] planned
 
 -- | Git in the work tree at a path, once it has said that a repository is
 -- there and has one.
