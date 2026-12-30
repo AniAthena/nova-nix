@@ -15,7 +15,6 @@ module Nix.Flake.Lock.Plan
     LockedFlake (..),
     LockPlace (..),
     LockPresence (..),
-    lockFileName,
 
     -- * The plan
     LockPlan (..),
@@ -99,10 +98,6 @@ data LockPlace = LockPlace
 data LockPresence = LockIsThere | LockIsMissing
   deriving (Eq, Show)
 
--- | The name of a lock file, which is beside the @flake.nix@.
-lockFileName :: Text
-lockFileName = "flake.lock"
-
 -- ---------------------------------------------------------------------------
 -- The plan
 -- ---------------------------------------------------------------------------
@@ -129,7 +124,7 @@ data LockPlan
 planLock :: InputContext -> LockUse -> LockedFlake -> LockFile -> LockFile -> Checked LockPlan
 planLock ctx use flake held lock
   | lock == held && isNothing (luOutput use) = pure LeaveLock
-  | luWriting use == KeepsInMemory = UseChanged . (("not writing modified lock file of flake " <> shown <> ":\n") <>) . T.stripEnd <$> changes
+  | luWriting use == KeepsInMemory = UseChanged <$> notWritten ctx (lfShown flake) held lock
   | otherwise = do
       destination <- maybe (refuse ("cannot write modified lock file of flake " <> shown <> " (use '--no-write-lock-file' to ignore)")) pure (writtenTo use flake)
       unlockedInput ctx (luDirtyLocks use) lock >>= maybe (written destination) unlocked
@@ -156,12 +151,14 @@ planLock ctx use flake held lock
 -- to: the warning of 'UseChanged', with which the flake is not what its tree's
 -- revision holds, or nothing where the two are the same.
 usedInMemory :: InputContext -> Text -> LockFile -> LockFile -> Checked (Maybe Text)
-usedInMemory ctx shown held lock = changed <$> planLock ctx onlyUsed (LockedFlake shown Nothing) held lock
-  where
-    onlyUsed = LockUse KeepsInMemory Nothing AllowsChanges SilentOfUnlocked RefuseDirtyLocks LeavesUncommitted
-    changed plan = case plan of
-      UseChanged warning -> Just warning
-      _ -> Nothing
+usedInMemory ctx shown held lock
+  | lock == held = pure Nothing
+  | otherwise = Just <$> notWritten ctx shown held lock
+
+-- | The warning of a lock file that is only used, given the flake as messages
+-- call it, the lock file it has and the one its inputs came to.
+notWritten :: InputContext -> Text -> LockFile -> LockFile -> Checked Text
+notWritten ctx shown held lock = (("not writing modified lock file of flake '" <> shown <> "':\n") <>) . T.stripEnd <$> lockFileDiff ctx held lock
 
 -- | Where a lock file is to be written.
 data Destination = ToOutput !OsPath | ToFlake !LockPlace
