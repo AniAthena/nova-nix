@@ -22,6 +22,7 @@ module Nix.Eval.IO
     EvalIO,
     runEvalIO,
     runEvalIOTraced,
+    failureRaised,
 
     -- * Sessions
     SessionSettings (..),
@@ -3661,6 +3662,13 @@ runEvalIOTraced st (EvalIO action) = do
       | Just (NixEvalError _ failure _) <- fromException err -> pure (Left failure)
       | Just (NixAbortError failure _ _) <- fromException err -> pure (Left failure)
       | otherwise -> pure (Left (untracedFailure (exceptionText err)))
+
+-- | The failure an action raises, for a caller that reports it and goes on
+-- evaluating.
+failureRaised :: EvalIO Void -> EvalIO EvalFailure
+failureRaised action = EvalIO $ do
+  st <- ask
+  either id absurd <$> liftIO (runEvalIOTraced st action)
 
 -- ---------------------------------------------------------------------------
 -- Downloads
