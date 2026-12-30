@@ -23,7 +23,7 @@ import Nix.Flake.Installable (Installable (..), Package (..), flakeInstallable, 
 import Nix.Host (Host (..))
 import Nix.Parser (Parse (..), parseNix)
 import Nix.Store.Path (StorePath, defaultStoreDir, parseStorePath)
-import Test.Harness (TestResult (..), andThen, assertEqual, runTest, testBaseDir, testOrigin)
+import Test.Harness (TestResult (..), andThen, assertEqual, quickly, runTest, testBaseDir, testOrigin)
 import qualified Test.QuickCheck as QC
 
 -- | The path of a store object with this name, and one more text for a name
@@ -55,7 +55,7 @@ outputsNamed = someOutputs . fmap OutputName
 testFlakeInstallables :: IO [Bool]
 testFlakeInstallables = do
   putStrLn "flake-installables"
-  readsBack <- property (QC.forAll (QC.listOf1 genName) (\names -> parseAttrPath (spelledAttributePath names) QC.=== Right names))
+  readsBack <- quickly (QC.forAll (QC.listOf1 genName) (\names -> parseAttrPath (spelledAttributePath names) QC.=== Right names))
   let found asked source = installableAt asked ["p"] ("{ p = " <> source <> "; }")
       isPackage outputs priority = \case
         Right (Right (NamedPackage given)) -> assertEqual "package" (Just (pkDerivation given), outputs, priority) (pathNamed "p.drv", pkOutputs given, pkPriority given)
@@ -106,8 +106,3 @@ testFlakeInstallables = do
 -- | A name an attribute path can hold: one that is not empty and has no quote.
 genName :: QC.Gen Text
 genName = T.pack <$> QC.listOf1 (QC.elements "ab-_'9. ")
-
-property :: (QC.Testable prop) => prop -> IO TestResult
-property prop = do
-  result <- QC.quickCheckWithResult QC.stdArgs {QC.chatty = False} prop
-  pure (if QC.isSuccess result then Pass else Fail (T.pack (QC.output result)))
