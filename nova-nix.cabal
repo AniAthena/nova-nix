@@ -218,6 +218,7 @@ library
     Nix.Fetch.Zip
     Nix.FileRead
     Nix.Flake.Attribute
+    Nix.Flake.Call
     Nix.Flake.Directory
     Nix.Flake.File
     Nix.Flake.Lock
