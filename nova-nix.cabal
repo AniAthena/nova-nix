@@ -667,6 +667,7 @@ executable nova-nix
   autogen-modules:  Paths_nova_nix
   other-modules:
     Command.NamedFlake
+    Command.Profile
     Command.Session
     Command.Target
     Paths_nova_nix
