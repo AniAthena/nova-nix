@@ -6178,6 +6178,8 @@ testNixConfig = do
                   ("allow-import-from-derivation", "false"),
                   ("trace-import-from-derivation", "true"),
                   ("trust-tarballs-from-git-forges", "false"),
+                  ("allow-dirty", "false"),
+                  ("warn-dirty", "false"),
                   ("bash-prompt", "p"),
                   ("bash-prompt-prefix", "p"),
                   ("bash-prompt-suffix", "p"),
@@ -6534,12 +6536,20 @@ testEvalPolicyCLI = do
       relativeAbsent = "nova-nix-test-absent-entry"
       readAllowed = ["-I", "allowed=" ++ allowed, "--expr", "builtins.readFile <allowed/data.txt>"]
       traceVerboseHi = ["eval", "--expr", "builtins.traceVerbose \"hi\" 1"]
+      -- A repository whose tracked file is not the one its commit holds,
+      -- by the path the fetch reads and names it by.
+      dirtyTree = root </> "dirty"
+      dirtyTreeSource = T.unpack (T.replace "\\" "/" (T.pack dirtyTree))
+      fetchDirtyTree = ["eval", "--store", root </> "store", "--expr", "(builtins.fetchGit \"" ++ dirtyTreeSource ++ "\").revCount"]
+      dirtyTreeMessage = "Git tree '" ++ dirtyTreeSource ++ "' is dirty"
   bracket_
     ( do
         forceRemoveIfExists root
         createDirectoryIfMissing True allowed
         BS.writeFile (allowed </> "data.txt") "hello\n"
         BS.writeFile (root </> "outside.txt") "no\n"
+        _ <- makeGitFixture dirtyTree [("tracked.txt", "committed\n")]
+        BS.writeFile (dirtyTree </> "tracked.txt") "changed\n"
         unless (SI.os == "mingw32") $ do
           createDirectoryIfMissing True (root </> "file:" </> "nova-nix-test-absent" </> "t.tar.gz")
           BS.writeFile (root </> "file:" </> "nova-nix-test-absent" </> "t.tar.gz" </> "x.txt") "hi\n"
@@ -6607,6 +6617,10 @@ testEvalPolicyCLI = do
         -- prim_trace runs only once it has both arguments (callFunction,
         -- eval.cc at 2.24.9), so a partial application forces nothing.
         expectRun "under --trace-verbose a partial traceVerbose leaves its argument unforced" "" ["eval", "--trace-verbose", "--expr", "builtins.seq (builtins.traceVerbose (throw \"a\")) 1"] (ExitSuccess, ["1"], []),
+        expectRun "a dirty work tree is fetched with a warning by default" "" fetchDirtyTree (ExitSuccess, ["0"], ["warning: " ++ dirtyTreeMessage]),
+        expectRun "warn-dirty = false fetches a dirty work tree without a warning" "warn-dirty = false\n" fetchDirtyTree (ExitSuccess, ["0"], []),
+        expectErr "allow-dirty = false refuses a dirty work tree" "allow-dirty = false\n" fetchDirtyTree (T.pack ("error: " ++ dirtyTreeMessage)),
+        expectErr "allow-dirty = false refuses a dirty work tree whatever warn-dirty says" "allow-dirty = false\nwarn-dirty = false\n" fetchDirtyTree (T.pack ("error: " ++ dirtyTreeMessage)),
         expectOut "build accepts --trace-verbose before its target" "" ["build", "--trace-verbose", "--help"] helpFirstLine,
         expectOut "build accepts --no-allow-import-from-derivation before its target" "" ["build", "--no-allow-import-from-derivation", "--help"] helpFirstLine,
         expectOut "trust accepts --no-allow-import-from-derivation before its target" "" ["trust", "--no-allow-import-from-derivation", "--help"] helpFirstLine,

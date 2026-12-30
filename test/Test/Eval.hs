@@ -408,7 +408,8 @@ import Nix.Eval.IO
 import Nix.Eval.Operator (ValueOp (..), evalBinary, evalUpdate)
 import Nix.Eval.OrderedKeys (OrderedKeys, insertKey, keysInOrder, noKeys)
 import Nix.Eval.Policy
-  ( ExprPath (..),
+  ( DirtyTrees (..),
+    ExprPath (..),
     ImportFromDerivation (..),
     LinkRead (..),
     LinkTarget (..),
@@ -14110,10 +14111,11 @@ testFetchGitWorkTrees = do
           (False, False) -> bytesText <$> BS.readFile node
       -- A fetch of the repository at the path with the attributes given:
       -- its result, or why it failed, and the warnings it told.
-      fetchTold dir extra = do
+      fetchTold = fetchToldUnder unrestrictedPolicy
+      fetchToldUnder policy dir extra = do
         told <- newIORef []
         let logger = textLogger (\_ message -> modifyIORef' told (message :)) (const (pure ()))
-        st <- newEvalStateWith logger unrestrictedPolicy [] (testSessionStore storeDir) storeDir tmpBase
+        st <- newEvalStateWith logger policy [] (testSessionStore storeDir) storeDir tmpBase
         answer <- evalNixIOIn st tmpBase ("builtins.fetchGit { url = \"" <> nixEscape dir <> "\"; " <> extra <> "}")
         warnings <- reverse . filter ("warning: " `T.isPrefixOf`) <$> readIORef told
         pure (answer, warnings)
@@ -14201,6 +14203,25 @@ testFetchGitWorkTrees = do
             pure $
               assertEqual "unstaged" (Right (dirtyFacts headRev time, [("a.txt", Just "one\n"), ("b.txt", Nothing)], dirtyWarning repoDir)) unstaged
                 `andThen` assertEqual "staged" (Right (dirtyFacts headRev time, [("a.txt", Nothing), ("b.txt", Nothing)], dirtyWarning repoDir)) staged,
+          -- allow-dirty and warn-dirty say what becomes of a dirty tree,
+          -- and nothing of a clean one.
+          runTestM "fetchGit refuses a dirty work tree, or takes it without a word, as the policy has it, and a clean one under each" $ do
+            let outcomeUnder dirtyTrees = do
+                  (answer, warnings) <- fetchToldUnder unrestrictedPolicy {epDirtyTrees = dirtyTrees} repoDir ""
+                  rev <- traverse (`fetchGitFields` ["rev"]) answer
+                  pure (rev, warnings)
+                policies = [RefuseDirtyTrees, WarnOfDirtyTrees, AllowDirtyTrees]
+                isAt rev = Right [("rev", mkStr rev)]
+            clean <- traverse outcomeUnder policies
+            BS.writeFile (repoDir </> "a.txt") (TE.encodeUtf8 "changed\n")
+            dirty <- traverse outcomeUnder policies
+            restore
+            pure $
+              assertEqual "clean" (replicate 3 (isAt headRev, [])) clean
+                `andThen` assertEqual
+                  "dirty"
+                  [(Left ("Git tree '" <> named repoDir <> "' is dirty"), []), (isAt nullRev, dirtyWarning repoDir), (isAt nullRev, [])]
+                  dirty,
           -- A dirty tree counts no revisions, so a revCount the call
           -- gives stands, while its lastModified is its HEAD commit's
           -- whatever is given.
@@ -19419,6 +19440,13 @@ testEvalPolicyRules = do
         let trusted = fmap ncTrustTarballsFromGitForges . config
          in assertEqual "default" (Right True) (trusted [])
               `andThen` assertEqual "set" (Right False) (trusted ["trust-tarballs-from-git-forges = false"]),
+      runTest "a dirty work tree is allowed and warned of by default, and nix.conf sets each" $
+        let made = fmap Config.dirtyTrees . config
+         in assertEqual "defaults" (Right WarnOfDirtyTrees) (made [])
+              `andThen` assertEqual "allow-dirty" (Right RefuseDirtyTrees) (made ["allow-dirty = false"])
+              `andThen` assertEqual "warn-dirty" (Right AllowDirtyTrees) (made ["warn-dirty = no"])
+              `andThen` assertEqual "both" (Right RefuseDirtyTrees) (made ["allow-dirty = 0", "warn-dirty = 0"])
+              `andThen` assertEqual "misspelled" (Left "Boolean setting 'warn-dirty' has invalid value 'never'") (made ["warn-dirty = never"]),
       -- the builtins table
       runTest "currentTime and currentSystem are absent under pure-eval" $
         assertEqual "time" (Right (VBool False)) (evalNixWith purePolicy "builtins ? currentTime")

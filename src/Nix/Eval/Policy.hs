@@ -3,8 +3,9 @@
 -- plus the @trace-verbose@ setting, which decides what
 -- @builtins.traceVerbose@ does, @allow-import-from-derivation@ and
 -- @trace-import-from-derivation@, which decide whether a path reader may
--- build what its argument's context names, and @experimental-features@,
--- which decides what a flake reference may name.
+-- build what its argument's context names, @allow-dirty@ and @warn-dirty@,
+-- which decide what a fetch makes of a dirty Git work tree, and
+-- @experimental-features@, which decides what a flake reference may name.
 --
 -- Upstream gates evaluation in two layers.  Under either setting the root
 -- filesystem is wrapped in an accessor that admits a path when it lies
@@ -31,6 +32,7 @@ module Nix.Eval.Policy
     EvalPolicy (..),
     ImportFromDerivation (..),
     ForgeArchives (..),
+    DirtyTrees (..),
     unrestrictedPolicy,
     pathsRestricted,
 
@@ -130,6 +132,8 @@ data EvalPolicy = EvalPolicy
     -- flake ID, and an input that is one, are looked up in the flake
     -- registries, which pure evaluation does not do either.
     epUseRegistries :: !Bool,
+    -- | What a fetch makes of a dirty Git work tree.
+    epDirtyTrees :: !DirtyTrees,
     -- | Upstream's @experimental-features@: what reading a flake
     -- reference or a fetcher input may need.
     epExperimentalFeatures :: !FeatureSet
@@ -158,9 +162,22 @@ data ImportFromDerivation
 data ForgeArchives = TrustForgeArchives | CheckForgeArchives
   deriving (Eq, Show)
 
+-- | What upstream's @allow-dirty@ and @warn-dirty@ settings say together
+-- of a Git work tree whose tracked files are not its HEAD commit's: the
+-- second has no effect when the first is off, so the three cases are all
+-- there are.
+data DirtyTrees
+  = -- | @allow-dirty = false@: its fetch fails.
+    RefuseDirtyTrees
+  | -- | The default: it is fetched as it is, and warned of.
+    WarnOfDirtyTrees
+  | -- | @warn-dirty = false@: it is fetched as it is, and nothing is said.
+    AllowDirtyTrees
+  deriving (Eq, Show)
+
 -- | Upstream's default: every confinement off, nothing listed, an import
--- from derivation allowed and not traced, a forge's archives trusted, and no
--- experimental feature.
+-- from derivation allowed and not traced, a forge's archives trusted, a dirty
+-- work tree fetched with a warning, and no experimental feature.
 unrestrictedPolicy :: EvalPolicy
 unrestrictedPolicy =
   EvalPolicy
@@ -171,6 +188,7 @@ unrestrictedPolicy =
       epImportFromDerivation = AllowImportFromDerivation,
       epForgeArchives = TrustForgeArchives,
       epUseRegistries = True,
+      epDirtyTrees = WarnOfDirtyTrees,
       epExperimentalFeatures = noFeatures
     }
 

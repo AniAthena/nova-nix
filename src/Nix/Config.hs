@@ -14,7 +14,9 @@
 -- reader may build what its argument's context names
 -- (@allow-import-from-derivation@, @trace-import-from-derivation@),
 -- whether a forge's archive of a commit is trusted to be that commit's
--- (@trust-tarballs-from-git-forges@), how
+-- (@trust-tarballs-from-git-forges@),
+-- whether a dirty Git work tree is fetched, and warned of (@allow-dirty@,
+-- @warn-dirty@), how
 -- builds are sandboxed (@sandbox@ and the settings beside it, macOS's
 -- @allowed-impure-host-deps@ and @darwin-log-sandbox-violations@ among
 -- them), which systems' builders the machine runs (@extra-platforms@),
@@ -148,6 +150,7 @@ module Nix.Config
     defaultNixConfigFor,
     StringSetValue (..),
     DefaultUse (..),
+    dirtyTrees,
 
     -- * Where the files are
     ConfigLocations (..),
@@ -224,6 +227,7 @@ import Foreign.C.Types (CULong)
 import Nix.Builder.Log (defaultLogLines)
 import Nix.Builder.Sandbox (SandboxMode, parseSandboxMode, renderSandboxMode)
 import Nix.Eval.CallDepth (defaultMaxCallDepth)
+import Nix.Eval.Policy (DirtyTrees (..))
 import Nix.ExperimentalFeature (FeatureSet, addFeatures, featureEnabled, featureName, featureSetWarnings, flakesFeature, noFeatures, parseFeatures, replaceFeatures)
 import Nix.Fetch.AccessToken (AccessTokens, parseAccessTokens)
 import Nix.Fetch.Cache (defaultTarballTtl)
@@ -295,6 +299,10 @@ data NixConfig = NixConfig
     ncTraceImportFromDerivation :: !Bool,
     -- | Upstream @trust-tarballs-from-git-forges@.
     ncTrustTarballsFromGitForges :: !Bool,
+    -- | Upstream @allow-dirty@.
+    ncAllowDirty :: !Bool,
+    -- | Upstream @warn-dirty@.
+    ncWarnDirty :: !Bool,
     -- | Upstream's @sandbox@, when a source sets it.  Its default is
     -- @true@ on Linux and @false@ elsewhere, the caller's to apply.
     ncSandbox :: !(Maybe SandboxMode),
@@ -452,7 +460,8 @@ defaultNixConfig = defaultNixConfigFor currentHost
 -- machine's default applies, upstream's call-depth ceiling, no allowed
 -- URIs, no @nix-path@ entries, no access tokens, both evaluation modes
 -- off, @trace-verbose@ off, an import from derivation allowed and not
--- traced, upstream's sandbox settings,
+-- traced, a dirty work tree fetched and warned of, upstream's sandbox
+-- settings,
 -- those whose defaults take the platform or IO unset or kept for the
 -- caller, the default profile's link in the home, the three prompt
 -- settings empty, as upstream's are, nothing kept of a build that
@@ -488,6 +497,8 @@ defaultNixConfigFor host =
       ncAllowImportFromDerivation = True,
       ncTraceImportFromDerivation = False,
       ncTrustTarballsFromGitForges = True,
+      ncAllowDirty = True,
+      ncWarnDirty = True,
       ncSandbox = Nothing,
       ncSandboxFallback = True,
       ncSandboxPaths = StringSetValue KeepsDefault Set.empty,
@@ -575,6 +586,14 @@ windowsTrustedKey = "cache.novavero.ai-1:9gQ7tLWMM+2tdC9H5sKMJltDIPfD7X2GWlZe8Aa
 defaultTrustedUsers :: Host -> [ByteString]
 defaultTrustedUsers PosixHost = ["root"]
 defaultTrustedUsers WindowsHost = ["@S-1-5-32-544"]
+
+-- | What @allow-dirty@ and @warn-dirty@ together make of a dirty Git work
+-- tree.
+dirtyTrees :: NixConfig -> DirtyTrees
+dirtyTrees config
+  | not (ncAllowDirty config) = RefuseDirtyTrees
+  | ncWarnDirty config = WarnOfDirtyTrees
+  | otherwise = AllowDirtyTrees
 
 -- ---------------------------------------------------------------------------
 -- Where the files are
@@ -1276,6 +1295,8 @@ resolveName name = case baseSetting name of
       | n == allowImportFromDerivationKey = Just (BoolSetting AllowImportFromDerivationField)
       | n == traceImportFromDerivationKey = Just (BoolSetting TraceImportFromDerivationField)
       | n == trustTarballsFromGitForgesKey = Just (BoolSetting TrustTarballsFromGitForgesField)
+      | n == allowDirtyKey = Just (BoolSetting AllowDirtyField)
+      | n == warnDirtyKey = Just (BoolSetting WarnDirtyField)
       | n == maxCallDepthKey = Just (ScalarSetting MaxCallDepthField)
       | n == coresKey || n == coresAlias = Just (ScalarSetting CoresField)
       | n == substitutionJobsKey || n == substitutionJobsAlias = Just (ScalarSetting SubstitutionJobsField)
@@ -1368,6 +1389,8 @@ data BoolField
   | AllowImportFromDerivationField
   | TraceImportFromDerivationField
   | TrustTarballsFromGitForgesField
+  | AllowDirtyField
+  | WarnDirtyField
   | SandboxFallbackField
   | RequireDropGroupsField
   | FilterSyscallsField
@@ -1549,6 +1572,8 @@ boolFieldKey UseRegistriesField = useRegistriesKey
 boolFieldKey AllowImportFromDerivationField = allowImportFromDerivationKey
 boolFieldKey TraceImportFromDerivationField = traceImportFromDerivationKey
 boolFieldKey TrustTarballsFromGitForgesField = trustTarballsFromGitForgesKey
+boolFieldKey AllowDirtyField = allowDirtyKey
+boolFieldKey WarnDirtyField = warnDirtyKey
 boolFieldKey SandboxFallbackField = sandboxFallbackKey
 boolFieldKey RequireDropGroupsField = requireDropGroupsKey
 boolFieldKey FilterSyscallsField = filterSyscallsKey
@@ -1574,6 +1599,8 @@ getBool UseRegistriesField = Just . ncUseRegistries
 getBool AllowImportFromDerivationField = Just . ncAllowImportFromDerivation
 getBool TraceImportFromDerivationField = Just . ncTraceImportFromDerivation
 getBool TrustTarballsFromGitForgesField = Just . ncTrustTarballsFromGitForges
+getBool AllowDirtyField = Just . ncAllowDirty
+getBool WarnDirtyField = Just . ncWarnDirty
 getBool SandboxFallbackField = Just . ncSandboxFallback
 getBool RequireDropGroupsField = ncRequireDropSupplementaryGroups
 getBool FilterSyscallsField = Just . ncFilterSyscalls
@@ -1597,6 +1624,8 @@ setBool UseRegistriesField v config = config {ncUseRegistries = v}
 setBool AllowImportFromDerivationField v config = config {ncAllowImportFromDerivation = v}
 setBool TraceImportFromDerivationField v config = config {ncTraceImportFromDerivation = v}
 setBool TrustTarballsFromGitForgesField v config = config {ncTrustTarballsFromGitForges = v}
+setBool AllowDirtyField v config = config {ncAllowDirty = v}
+setBool WarnDirtyField v config = config {ncWarnDirty = v}
 setBool SandboxFallbackField v config = config {ncSandboxFallback = v}
 setBool RequireDropGroupsField v config = config {ncRequireDropSupplementaryGroups = Just v}
 setBool FilterSyscallsField v config = config {ncFilterSyscalls = v}
@@ -1908,6 +1937,8 @@ boolCarriage UseRegistriesField = ClientsOwn
 boolCarriage AllowImportFromDerivationField = ClientsOwn
 boolCarriage TraceImportFromDerivationField = ClientsOwn
 boolCarriage TrustTarballsFromGitForgesField = ClientsOwn
+boolCarriage AllowDirtyField = ClientsOwn
+boolCarriage WarnDirtyField = ClientsOwn
 boolCarriage SandboxFallbackField = everySystem
 boolCarriage RequireDropGroupsField = Sent (EverySystemBut [windowsOs])
 boolCarriage FilterSyscallsField = Sent (OnlySystems [linuxOs])
@@ -2081,6 +2112,11 @@ traceVerboseKey = "trace-verbose"
 -- | Whether a forge's archive of a commit is trusted to be that commit's.
 trustTarballsFromGitForgesKey :: ByteString
 trustTarballsFromGitForgesKey = "trust-tarballs-from-git-forges"
+
+-- | The settings of a dirty Git work tree's fetch.
+allowDirtyKey, warnDirtyKey :: ByteString
+allowDirtyKey = "allow-dirty"
+warnDirtyKey = "warn-dirty"
 
 sandboxKey, sandboxFallbackKey, sandboxPathsKey, sandboxBuildDirKey, sandboxDevShmSizeKey, requireDropGroupsKey, sslCertFileKey :: ByteString
 sandboxKey = "sandbox"
