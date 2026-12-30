@@ -1,0 +1,275 @@
+-- | Paths in a source tree: that none leads out of it, whatever it is made
+-- of and whatever links the tree has, and that what a walk finds is what is
+-- read there.
+module Test.TreePath
+  ( testTreePaths,
+    testTreeFilesIO,
+  )
+where
+
+import Control.Exception (IOException, try)
+import Control.Monad (void, when)
+import Control.Monad.State.Strict (State, modify', runState)
+import Data.ByteString (ByteString)
+import qualified Data.ByteString.Char8 as BC
+import Data.Either (fromRight)
+import Data.Foldable (for_)
+import Data.Functor.Identity (Identity (..))
+import Data.List (inits, intercalate, isPrefixOf)
+import Data.Map.Strict (Map)
+import qualified Data.Map.Strict as Map
+import Data.Maybe (fromMaybe, isJust)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Nix.Eval (MonadEval (..), NixValue (..), unrestrictedPolicy)
+import Nix.Eval.CanonPath (canonPathValue)
+import Nix.Eval.IO (newEvalStateWith, runEvalIO)
+import Nix.Eval.Policy (ExprPath (..), LinkRead (..), PathRules (..), bytesComponents, followExprLinks, isDriveBytes, walkHostPath)
+import Nix.Eval.TreeFile (treeImport)
+import Nix.Eval.TreePath
+import Nix.Store.Path (StoreDir (..))
+import System.Directory (createDirectoryIfMissing, createFileLink, getTemporaryDirectory)
+import System.FilePath (dropDrive, takeDirectory, (</>))
+import Test.Harness
+import qualified Test.QuickCheck as QC
+
+-- | The links of a file system by the names that lead to each from its root.
+type Links = Map [ByteString] ByteString
+
+-- | The root of the tree the tests walk.
+root :: [ByteString]
+root = ["store", "tree"]
+
+-- | Walk to a path of the tree, and say which paths of it were asked about.
+walked :: PathRules -> TreeLinks -> Links -> TreePath -> (TreeWalk, [TreePath])
+walked rules following links path = reverse <$> runState (walkTree rules following look root path) []
+  where
+    look :: TreePath -> State [TreePath] LinkRead
+    look at = do
+      modify' (at :)
+      pure (maybe NoLink (readTreeTarget rules . Just) (Map.lookup (located at) links))
+
+-- | The names of a path of the tree from the root of the file system.
+located :: TreePath -> [ByteString]
+located path = root ++ map TE.encodeUtf8 (treePathNames path)
+
+slashed :: [ByteString] -> ByteString
+slashed names = "/" <> BC.intercalate "/" names
+
+-- | The path the host's own reading of a path of the tree comes to, unless
+-- it gives up, and the links it follows on the way.
+hostReads :: Links -> TreePath -> (Maybe [ByteString], [[ByteString]])
+hostReads links path = runState (fmap bytesComponents <$> walkHostPath PosixPaths look (slashed (located path))) []
+  where
+    look :: ByteString -> State [[ByteString]] (Maybe ByteString)
+    look at = do
+      let names = bytesComponents at
+          target = Map.lookup names links
+      target <$ when (isJust target) (modify' (names :))
+
+-- | The path an import of a path of the tree reads, which takes a @..@ of a
+-- link at the path itself from the directory's name and not from where the
+-- directory is.
+imported :: Links -> TreePath -> Maybe [ByteString]
+imported links path =
+  either (const Nothing) (Just . bytesComponents . exprPathNamed) . runIdentity $
+    followExprLinks PosixPaths above (Identity . link) (slashed (located path))
+  where
+    link = (`Map.lookup` links) . bytesComponents
+    above directory = fromMaybe directory <$> walkHostPath PosixPaths (Identity . link) directory
+
+genName :: QC.Gen ByteString
+genName = QC.elements ["a", "b", "c"]
+
+genNames :: Int -> Int -> QC.Gen [ByteString]
+genNames least most = QC.choose (least, most) >>= (`QC.vectorOf` genName)
+
+-- | Links in the tree and beside it, to anywhere, with links to directories
+-- and links below those among them.
+genLinks :: QC.Gen Links
+genLinks = do
+  anywhere <- QC.listOf ((,) <$> place <*> target)
+  deep <- QC.listOf $ do
+    door <- genNames 1 2
+    room <- genNames 2 4
+    name <- genName
+    climb <- replicate <$> QC.choose (0, 8) <*> pure ".."
+    below <- genNames 1 3
+    pure [(root ++ door, slashed (root ++ room)), (root ++ room ++ [name], BC.intercalate "/" (climb ++ below))]
+  pure (Map.fromList (concat deep ++ anywhere))
+  where
+    place = QC.frequency [(5, (root ++) <$> genNames 1 4), (1, genNames 1 2)]
+    target = BC.intercalate "/" <$> QC.oneof [steps, ("" :) <$> steps, (("" : root) ++) <$> steps]
+    steps = QC.choose (1, 5) >>= (`QC.vectorOf` QC.frequency [(3, genName), (2, pure ".."), (1, pure ".")])
+
+-- | Links in the tree that lead to places in it, by relative paths.
+genInnerLinks :: QC.Gen Links
+genInnerLinks = Map.fromList <$> QC.listOf link
+  where
+    link = do
+      place <- genNames 1 3
+      ups <- QC.choose (0, length place - 1)
+      to <- genNames 1 3
+      pure (root ++ place, BC.intercalate "/" (replicate ups ".." ++ to))
+
+genTreePath :: QC.Gen TreePath
+genTreePath = treeAt <$> genNames 0 4
+
+-- | A path of the tree by its names.
+treeAt :: [ByteString] -> TreePath
+treeAt = pathUnder PosixPaths . TE.decodeUtf8 . BC.intercalate "/"
+
+pathUnder :: PathRules -> Text -> TreePath
+pathUnder rules = fromRight treeRoot . treeDirectory rules
+
+-- | Text of the pieces paths and drives are written with.
+genWritten :: QC.Gen Text
+genWritten = T.concat <$> QC.listOf (QC.elements ["a", "b", "..", ".", "/", "\\", ":", "C:", " ", "\0", "nul", "/../"])
+
+-- | Link targets as Windows reports them, among them the kinds that name
+-- places no path value does.
+genWindowsTarget :: QC.Gen ByteString
+genWindowsTarget = BC.concat <$> ((:) <$> QC.elements ["", "\\", "/", "C:\\", "C:", "\\\\host\\", "UNC\\", "Volume{0}\\", "\\\\?\\", "\\C:\\"] <*> QC.listOf (QC.elements ["a", "b", "..", "nul", "\\", "/", ":", " ", "\255"]))
+
+-- | A QuickCheck property as a test result, given how many cases to try.
+property :: (QC.Testable prop) => Int -> prop -> IO TestResult
+property cases prop = do
+  result <- QC.quickCheckWithResult QC.stdArgs {QC.chatty = False, QC.maxSuccess = cases} prop
+  pure (if QC.isSuccess result then Pass else Fail (T.pack (QC.output result)))
+
+testTreePaths :: IO [Bool]
+testTreePaths = do
+  putStrLn "eval/tree-path"
+  contained <- property 2000 $ QC.forAll ((,) <$> genLinks <*> genTreePath) $ \(links, path) ->
+    case fst (walked PosixPaths FollowLinks links path) of
+      LeadsTo found ->
+        let throughLinks = not (null (snd (hostReads links path)))
+         in QC.classify throughLinks "through links"
+              $ QC.counterexample (show (found, hostReads links found, imported links found))
+              $ hostReads links found == (Just (located found), []) && imported links found == Just (located found)
+      _ -> QC.classify True "refused" (QC.property True)
+  asked <- property 2000 $ QC.forAll ((,) <$> genLinks <*> genTreePath) $ \(links, path) ->
+    let paths = map located (snd (walked PosixPaths FollowLinks links path))
+        -- In the tree, with no link among the directories above.
+        insideAndReached there = root `isPrefixOf` there && ".." `notElem` there && not (any (`Map.member` links) [above | above <- inits there, root `isPrefixOf` above, above /= there])
+     in QC.counterexample (show paths) $
+          all insideAndReached paths
+  followed <- property 2000 $ QC.forAll ((,) <$> genInnerLinks <*> genTreePath) $ \(links, path) ->
+    let end = fst (hostReads links path)
+     in QC.classify (isJust end) "inside" $
+          fst (walked PosixPaths FollowLinks links path) == maybe EndlessLinks (LeadsTo . treeAt . drop (length root)) end
+  oneName <- property 2000 $ QC.forAll genWritten $ \text ->
+    let namesOf = either (const []) treePathNames
+     in all windowsName (namesOf (treeDirectory WindowsPaths text) ++ namesOf (treePathFrom WindowsPaths treeRoot text))
+  windowsLinks <- property 2000 $ QC.forAll ((,) <$> genTreePath <*> (Map.fromList <$> QC.listOf ((,) . (root ++) <$> genNames 1 3 <*> genWindowsTarget))) $ \(path, links) ->
+    let (outcome, paths) = walked WindowsPaths FollowLinks links path
+        found = case outcome of
+          LeadsTo end -> [end]
+          _ -> []
+     in QC.classify (not (null found)) "found"
+          $ QC.counterexample (show (outcome, paths))
+          $ all (all windowsName . treePathNames) (found ++ paths)
+  let from rules directory path = either (const Nothing) (Just . treePathText) (treeDirectory rules directory >>= \start -> treePathFrom rules start path)
+      directoryOf rules = either (const Nothing) (Just . treePathText) . treeDirectory rules
+      over rules links = fst . walked rules FollowLinks (Map.fromList [(root ++ bytesComponents place, target) | (place, target) <- links]) . posix
+      posix = pathUnder PosixPaths
+  sequence
+    [ runTestM "a path a walk ends at is read there, by a file system and by an import, whatever links there are" (pure contained),
+      runTestM "a walk asks about no path outside the tree, nor about one below a link" (pure asked),
+      runTestM "links that lead to places in a tree lead a walk there" (pure followed),
+      runTestM "on Windows no name of a path is a drive, a stream, a device or more than one name" (pure oneName),
+      runTestM "on Windows no link leads a walk to such a name" (pure windowsLinks),
+      runTest "the directory a reference gives stops at the root of its tree" $
+        assertEqual "directories" [Just "sub", Just "sub", Just "", Just "a/c", Just ""] (map (directoryOf PosixPaths) ["../sub", "../../../x/../sub", "..", "./a//b/../c/", ""]),
+      runTest "a relative path starts at its flake's directory, and one that leaves the tree is none" $
+        assertEqual "paths" [Just "up", Just "", Just "a/sub", Nothing, Nothing] [from PosixPaths "a" "../up", from PosixPaths "a/b" "../..", from PosixPaths "a" "./sub", from PosixPaths "a" "../../up", from PosixPaths "" ".."],
+      runTest "a path value is in a tree from its root down" $
+        let tree = SourceTree "/store/tree" "<tree>"
+         in assertEqual "paths" [Right (posix "a/b"), Right treeRoot, Left ClimbsOut, Left ClimbsOut] (map (treePathOf PosixPaths tree) ["/store/tree/a/b", "/store/tree", "/store/tree-2/a", "/store"])
+              `andThen` assertEqual "shown" "<tree>/a\\u001b" (shownTreePath tree (posix "a\ESC")),
+      runTest "a name that Windows reads as a path, or gives no file, is refused there alone" $
+        assertEqual "windows" (replicate 6 Nothing) (map (directoryOf WindowsPaths) names)
+          `andThen` assertEqual "posix" (map Just names) (map (directoryOf PosixPaths) names),
+      runTest "a link leads from the root of the tree as from that of a file system" $
+        assertEqual
+          "walks"
+          (map (LeadsTo . posix) ["etc/passwd", "x", "b", "x/flake.nix", "b/c", "c", "c"])
+          [ over PosixPaths [("a", "/etc/passwd")] "a",
+            over PosixPaths [("a", "../x")] "a",
+            over PosixPaths [("a", "/store/tree/../b")] "a",
+            over PosixPaths [("door", "/x")] "door/flake.nix",
+            over PosixPaths [("a", "/store/tree/b/c")] "a",
+            over PosixPaths [("a/link", "../b"), ("b", "c")] "a/link",
+            over PosixPaths [("door", "a/b"), ("a/b/link", "../../c")] "door/link"
+          ],
+      runTest "a link of Windows to a volume, a share or a device leads nowhere, and one to a drive from the root" $
+        assertEqual
+          "walks"
+          [LeadsNowhere, LeadsNowhere, LeadsNowhere, LeadsNowhere, LeadsNowhere, LeadsTo (posix "x"), LeadsTo (posix "x"), LeadsTo (posix "b/c"), LeadsTo (posix "b")]
+          (map (\target -> over WindowsPaths [("a", target)] "a") ["Volume{0b1b2c3d-0000-0000-0000-100000000000}\\", "\\\\host\\share", "\\D:\\x", "D:x", "sub\\nul", "D:\\x", "..\\..\\x", ".\\b\\c", "C:\\store\\tree\\b"]),
+      runTest "a link whose target is no text leads nowhere" $
+        assertEqual "walk" LeadsNowhere (over PosixPaths [("a", "b\255")] "a"),
+      runTest "a walk that follows no link ends at the first, and a tree that is a link is none" $
+        assertEqual
+          "walks"
+          [MeetsLink (posix "a"), MeetsLink (posix "a/b"), LeadsTo (posix "a/b"), MeetsLink treeRoot]
+          [fst (walked PosixPaths StopAtLinks (Map.fromList links) (posix "a/b")) | links <- [[(root ++ ["a"], "c")], [(root ++ ["a", "b"], "c")], [], [(root, "/x")]]],
+      runTest "links that lead to each other end the walk" $
+        assertEqual "walk" EndlessLinks (over PosixPaths [("a", "b"), ("b", "a")] "a")
+    ]
+  where
+    names = ["a\\b", "C:", "a:stream", "nul", "x.", "x "]
+    windowsName name = name `notElem` ["", ".", "..", "nul"] && not (isDriveBytes (TE.encodeUtf8 name)) && not (T.any (`elem` ("/\\:\0" :: String)) name)
+
+-- | A tree on disk: its files, and its links, some of which lead to files
+-- outside by every way there is.
+data OnDisk = OnDisk
+  { odFiles :: ![[FilePath]],
+    odLinks :: ![([FilePath], FilePath)]
+  }
+  deriving (Show)
+
+-- | Given the path of a directory outside, whose files say so.
+genOnDisk :: FilePath -> QC.Gen OnDisk
+genOnDisk outside = OnDisk <$> QC.listOf1 (names 1 4) <*> QC.listOf1 ((,) <$> names 1 4 <*> target)
+  where
+    names least most = QC.choose (least, most) >>= (`QC.vectorOf` name)
+    name = QC.frequency [(2, pure "default.nix"), (3, QC.elements ["a", "b", "c"])]
+    -- The way down from a root is without the drive, which is no name there.
+    target = QC.oneof [(++) <$> climb <*> (dropDrive <$> out), out, (++) <$> climb <*> (intercalate "/" <$> names 1 3)]
+    out = (outside ++) <$> QC.elements ["", "/a", "/default.nix", "/b/default.nix"]
+    climb = concat . (`replicate` "../") <$> QC.choose (0, 9)
+
+-- | Files of trees on disk, found and then imported.
+testTreeFilesIO :: IO [Bool]
+testTreeFilesIO = do
+  putStrLn "eval/tree-files"
+  canLink <- symlinksAvailable
+  if not canLink
+    then [] <$ putStrLn "  skipped: this account cannot create symlinks"
+    else do
+      tmpBase <- getTemporaryDirectory
+      let base = tmpBase </> "nova-nix-test-tree-files"
+          store = StoreDir (base </> "store")
+          outside = base </> "outside"
+          name = replicate 32 'a' ++ "-source"
+          tree = (\path -> SourceTree path path) ("/nix/store/" <> T.pack name)
+          write file contents = createDirectoryIfMissing True (takeDirectory file) >> BC.writeFile file contents
+          quietly action = void (try action :: IO (Either IOException ()))
+      result <- property 300 $ QC.forAll ((,) <$> genOnDisk (T.unpack (canonPathValue (T.pack outside))) <*> genNames 1 3) $ \(made, path) -> QC.ioProperty $ do
+        forceRemoveIfExists base
+        for_ ["a", "default.nix", "b/default.nix", "c/a/default.nix"] $ \file -> write (outside </> file) "\"outside\""
+        let place = foldl (</>) (unStoreDir store </> name)
+        createDirectoryIfMissing True (place [])
+        for_ (odLinks made) $ \(link, to) -> quietly (createDirectoryIfMissing True (takeDirectory (place link)) >> createFileLink to (place link))
+        for_ (odFiles made) $ \file -> quietly (write (place file) "\"inside\"")
+        st <- newEvalStateWith testLogger unrestrictedPolicy [] (testSessionStore store) store base
+        found <- runEvalIO st (treeImport tree (treeAt path))
+        imports <- either (pure . Left) (runEvalIO st . importFile . treePathValue tree) found
+        pure . QC.classify (either (const False) (const True) imports) "read" . QC.counterexample (show (found, either id (T.pack . show) imports)) $ case imports of
+          Right (VStr said _) -> said == "inside"
+          Right _ -> False
+          Left _ -> True
+      forceRemoveIfExists base
+      sequence [runTestM "an import of a file found in a tree reads a file of the tree, whatever its links and directories" (pure result)]

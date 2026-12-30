@@ -46,7 +46,6 @@ where
 import Control.Monad (foldM, unless, when)
 import Control.Monad.State.Strict (State, evalState, evalStateT, get, gets, lift, modify', put, runStateT, state)
 import Data.ByteString (ByteString)
-import Data.Char (isControl, ord)
 import Data.Foldable (for_)
 import Data.Int (Int32, Int64)
 import Data.List (sortOn)
@@ -59,13 +58,13 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time (showGregorian, utctDay)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
+import Nix.ErrorText (escapedControls)
 import Nix.Fetch.Attrs (AttrValue (..), attrsFromJson, attrsJsonText, maybeIntAttr)
 import Nix.Fetch.Input (Input (..), InputContext (..), finalAttr, inputLocked, inputNarHash, inputRelativePath, notFinalInput)
 import Nix.Fetch.Url (Checked, bytesToTextLossy, refuse, warn)
 import Nix.Flake.Ref (FlakeRef (..), flakeRefAttrs, flakeRefFromAttrs, flakeRefToString)
 import Nix.Json (Json (..), documentVersion, jsonAsArray, jsonAsBool, jsonAsText, jsonItems, jsonMembers, parseJsonBytes, refusalText, renderIndentedJson, utf8Text, versionMember)
 import Nix.Logger (ansiBold, ansiGreen, ansiNormal, ansiRed)
-import Numeric (showHex)
 
 -- ---------------------------------------------------------------------------
 -- Lock files
@@ -132,16 +131,10 @@ type InputName = Text
 newtype InputPath = InputPath [InputName]
   deriving (Eq, Ord, Show)
 
--- | An input path as a message shows it, its names joined by slashes.
+-- | An input path as a message shows it, its names joined by slashes.  The
+-- names of a lock file are someone else's.
 inputPathText :: InputPath -> Text
-inputPathText (InputPath names) = T.intercalate "/" (map shownName names)
-
--- | A name from a lock file as a message shows it, each control character as
--- JSON escapes one.  The file may be someone else's, and a name that moves
--- the cursor or ends a line could pass for a message of its own.
-shownName :: Text -> Text
-shownName = T.concatMap $ \c ->
-  if isControl c then "\\u" <> T.justifyRight 4 '0' (T.pack (showHex (ord c) "")) else T.singleton c
+inputPathText (InputPath names) = T.intercalate "/" (map escapedControls names)
 
 -- ---------------------------------------------------------------------------
 -- Making one
@@ -246,7 +239,7 @@ readLockFile ctx shown bytes = do
   members <- converted (jsonMembers document)
   root <- converted (jsonAsText (Map.findWithDefault JsonNull rootMember members))
   nodes <- converted (jsonMembers (Map.findWithDefault JsonNull nodesMember members))
-  let node key = maybe (refuse ("lock file references missing node '" <> shownName key <> "'")) (readNode ctx root) (Map.lookup key nodes)
+  let node key = maybe (refuse ("lock file references missing node '" <> escapedControls key <> "'")) (readNode ctx root) (Map.lookup key nodes)
   unfoldLockFile id (either refuse node) (maybe Map.empty (readInputs root) (Map.lookup root nodes))
   where
     cannotParse reason = "Could not parse '" <> shown <> "': " <> reason
