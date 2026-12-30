@@ -321,9 +321,9 @@ import Nix.Fetch.Download
   )
 import Nix.Fetch.FileUrl (fileUrlRead, fileUrlRefusalDetail)
 import Nix.Fetch.Forge (Commit, ForgeRepository, archiveUrl, commitFromDigest, commitRevision, forgeCredential, forgeRepository, refCommit)
-import Nix.Fetch.Input (FetchedInput (..), Input (..), InputContext (..), Scheme (..), TarballUrl, heldToFinal, inputName, inputNarHash, inputRev, isFinalInput, narHashText, notFinalInput, tarballParsedUrl, tarballUrl, tarballUrlText)
+import Nix.Fetch.Input (FetchedInput (..), Input (..), InputContext (..), Scheme (..), TarballUrl, TreeRequirement (..), heldToFinal, inputFromUrl, inputName, inputNarHash, inputRev, isFinalInput, narHashText, notFinalInput, tarballParsedUrl, tarballUrl, tarballUrlText)
 import Nix.Fetch.Tree (Blob, Tree, treeNarBytes, treeNarHash, withTreeNarSource)
-import Nix.Fetch.Url (isZipUrl, resolvePseudoUrl, runChecked)
+import Nix.Fetch.Url (Leniency (..), isZipUrl, parseUrl, resolvePseudoUrl, runChecked)
 import Nix.Fetch.WorkTree (Admission (..), WorkTreeFiles (..), WorkTreeNode (..), admission)
 import Nix.Flake.Ref (FlakeRef (..))
 import Nix.Flake.Registry
@@ -1013,7 +1013,7 @@ downloadEntry entry = case TE.decodeUtf8' entry of
     mapM_ warnMessage warnings
     either (const failed) download parsed
   where
-    download url = fetchArchive ServedTree url "source" heldToNothing >>= either (const failed) (pure . Just . TE.encodeUtf8 . fst)
+    download url = fetchArchive ServedTree url (const (pure "source")) heldToNothing >>= either (const failed) (pure . Just . TE.encodeUtf8 . fst)
     failed = Nothing <$ warnMessage ("Nix search path entry '" <> bytesToTextLossy entry <> "' cannot be downloaded, ignoring")
 
 -- | Allow a root as upstream's constructor allows one: the root, and the
@@ -1125,17 +1125,24 @@ heldInput input digest = do
 -- | An input, named by its URL, as its fetch found it to be, given the
 -- digest of its tree's NAR, once that is held to what the input says of
 -- itself, as upstream holds it as the fetch ends: a final input to every
--- attribute it has, and any other to its NAR hash.  The hash is held to where
--- the scheme hashes the tree itself, as upstream's tarball and file schemes
--- do; any other tree is held to it once an evaluation is given it
--- ('Nix.Eval.fetchInput').
+-- attribute it has, and any other to its NAR hash and its revision.  The hash
+-- is held to where the scheme hashes the tree itself, as upstream's tarball
+-- and file schemes do; any other tree is held to it once an evaluation is
+-- given it ('Nix.Eval.fetchInput').
 settledInput :: Text -> Input -> BS.ByteString -> Input -> EvalIO Input
 settledInput shown input digest found = do
   final <- inputAttr isFinalInput input
   declared <- inputFeatureAttr inputNarHash input
   if final
     then notFinalInput <$> inputStep (const (heldToFinal (maybe input (withNarHash input) declared) known))
-    else found <$ when hashed (holdToNarHash shown declared digest)
+    else do
+      when hashed (holdToNarHash shown declared digest)
+      asked <- inputFeatureAttr inputRev input
+      settled <- inputFeatureAttr inputRev found
+      for_ asked $ \rev -> unless (settled == Just rev) $ do
+        named <- inputUrlText (withNarHash found digest)
+        throwEvalError ("'rev' attribute mismatch in input '" <> named <> "', expected " <> bytesToHexText (snd rev))
+      pure found
   where
     hashed = inputScheme input `elem` [Just SchemeTarball, Just SchemeFile]
     known
@@ -1233,18 +1240,30 @@ newestModification = go 0
 
 -- | The tree of a @tarball@ input, downloaded and unpacked, last modified
 -- when its archive says ('DatedTree') unless the input gives a time.  An
--- archive that says nothing gives no time.
+-- archive that says nothing gives no time.  Where the server names a URL
+-- the tarball stays at, the input is the tarball at that URL from then on,
+-- with the attributes the URL gives and none of its own, its name among them,
+-- which is how a server of a name whose contents change says what a lock file
+-- is to hold.
 tarballTree :: Text -> Input -> EvalIO FetchedInput
 tarballTree shown input = do
   url <- bytesToTextLossy <$> inputAttr (strAttr "url") input
   parsed <- inputStep (const (tarballUrl url))
-  name <- storeName input
-  (path, downloaded) <- fetchArchive ServedTree parsed name (void . settled) >>= either throwFetchFailure pure
+  (path, downloaded) <- fetchArchive ServedTree parsed (served >=> storeName) (void . settled) >>= either throwFetchFailure pure
   allowPath path
   known <- settled downloaded
   pure (fetchedAs known (path, downloadedDigest downloaded))
   where
-    settled downloaded = settledInput shown input (downloadedDigest downloaded) input {inputAttrs = dated downloaded (inputAttrs input)}
+    settled downloaded = served downloaded >>= settledInput shown input (downloadedDigest downloaded)
+    -- The input as it was served.
+    served downloaded = do
+      named <- maybe (pure input) immutableTarball (downloadedImmutable downloaded)
+      pure named {inputAttrs = dated downloaded (inputAttrs named)}
+    immutableTarball link = do
+      named <- inputStep (\ctx -> parseUrl Strict (TE.encodeUtf8 link) >>= inputFromUrl ctx RequireTree)
+      unless (inputScheme named == Just SchemeTarball) $
+        throwEvalError "tarball 'Link' headers that redirect to non-tarball URLs are not supported"
+      pure named
     dated downloaded
       | downloadedModified downloaded == 0 = id
       | otherwise = Map.insertWith (\_ given -> given) "lastModified" (modifiedAttr downloaded)
@@ -1275,7 +1294,7 @@ forgeTree repository input = do
   let archive shown = inputStep (const (tarballUrl (bytesToTextLossy (archiveUrl shown repository commit))))
   kept <- archive Nothing
   asked <- archive credential
-  (path, downloaded) <- fetchArchive (CommitTree (tarballUrlText kept) credential) asked "source" heldToNothing >>= either throwFetchFailure pure
+  (path, downloaded) <- fetchArchive (CommitTree (tarballUrlText kept) credential) asked (const (pure "source")) heldToNothing >>= either throwFetchFailure pure
   allowPath path
   let settled = Map.insert "rev" (AttrString (commitRevision commit)) . Map.insert "lastModified" (modifiedAttr downloaded) . Map.delete "ref"
   pure (fetchedAs input {inputAttrs = settled (inputAttrs input)} (path, downloadedDigest downloaded))
@@ -2008,7 +2027,7 @@ instance MonadEval EvalIO where
 
   -- A fetch result: upstream allows the store path every fetcher returns.
   fetchArchiveToStore url name pin =
-    fetchArchive ServedTree url name (holdToPin pin) >>= either (pure . Left) (\(storePath, _) -> Right storePath <$ allowPath storePath)
+    fetchArchive ServedTree url (const (pure name)) (holdToPin pin) >>= either (pure . Left) (\(storePath, _) -> Right storePath <$ allowPath storePath)
 
   inputTree input = do
     cell <- EvalIO (asks esFetchedInputs)
@@ -3760,10 +3779,10 @@ addedWithReferences name refs entry = do
 -- cache holds a fresh result of, as any result of a commit's archive is, is
 -- not made again, and one it holds an expired result of is asked about
 -- first ('cachedFetch').
--- What was downloaded is held to what the function given holds it to before
--- any of it is stored.
-fetchArchive :: ArchiveTree -> TarballUrl -> Text -> (Downloaded -> EvalIO ()) -> EvalIO (Either FetchFailure (Text, Downloaded))
-fetchArchive tree parsed name hold = do
+-- What was downloaded gives the name it is stored under, and is held to what
+-- the last function given holds it to before any of it is stored.
+fetchArchive :: ArchiveTree -> TarballUrl -> (Downloaded -> EvalIO Text) -> (Downloaded -> EvalIO ()) -> EvalIO (Either FetchFailure (Text, Downloaded))
+fetchArchive tree parsed nameOf hold = do
   st <- EvalIO ask
   refusal <- wrapIO (localArchiveRefusal (esStoreDir st) url)
   case refusal of
@@ -3774,15 +3793,15 @@ fetchArchive tree parsed name hold = do
         cachedFetch
           (ArchiveFetch tree)
           url
-          name
+          nameOf
           hold
           (downloadArchive st scratch parsed source)
           (storeUnpacked scratch)
   where
     url = tarballUrlText parsed
-    storeUnpacked scratch (warnings, unpacked) = do
+    storeUnpacked scratch provenance (warnings, unpacked) = do
       mapM_ warnMessage warnings
-      traverse (storeArchive scratch name hold) unpacked
+      traverse (storeArchive scratch nameOf hold (pvImmutable provenance)) unpacked
 
 -- | An archive's download, unpacked in the scratch directory.  A URL for a
 -- zip, one whose parsed path's last segment ends in @.zip@ in any case
@@ -3819,16 +3838,16 @@ fetchFile credential holdBody url name hold = do
     Right source ->
       bimap refusedWith fst
         <$> cachedFetch
-          FileFetch
+          (FileFetch name)
           url
-          name
+          (const (pure name))
           hold
           (\held -> downloadBytesConditional (esLogger st) (esTransferPolicy st) held url source)
           storeFile
   where
     refusedWith (FetchFailure _ message) = message
-    storeFile bytes = do
-      let downloaded = Downloaded {downloadedDigest = sha256Digest bytes, downloadedModified = 0}
+    storeFile provenance bytes = do
+      let downloaded = Downloaded {downloadedDigest = sha256Digest bytes, downloadedModified = 0, downloadedImmutable = pvImmutable provenance}
       holdBody bytes
       hold downloaded
       path <- addFixedOutputFile Fetched name bytes
@@ -3855,10 +3874,10 @@ holdToPin pin = traverse_ (throwEvalErrorWithStatus hashMismatchStatus) . pinMis
 -- under, how its result is added to the store, and what a transfer that
 -- fails while an expired copy is held does.
 data FetchKind
-  = -- | A file: kept under its URL and the name it is stored under, added
-    -- as one file, and, when its transfer fails, the expired copy is the
-    -- result, with a warning of the failure.
-    FileFetch
+  = -- | A file: kept under its URL and the name given, which it is stored
+    -- under, added as one file, and, when its transfer fails, the expired
+    -- copy is the result, with a warning of the failure.
+    FileFetch !Text
   | -- | An archive: kept under its URL alone, added as the NAR of its
     -- tree, and a transfer that fails is a failure.
     ArchiveFetch !ArchiveTree
@@ -3881,9 +3900,9 @@ archiveCredential tree = case tree of
   CommitTree _ credential -> credential
 
 -- | What an entry of a fetch is kept under.
-fetchKey :: FetchKind -> Text -> Text -> Key
-fetchKey kind url name = case kind of
-  FileFetch -> FileKey url name
+fetchKey :: FetchKind -> Text -> Key
+fetchKey kind url = case kind of
+  FileFetch name -> FileKey url name
   ArchiveFetch ServedTree -> TarballKey url
   ArchiveFetch (CommitTree kept _) -> TarballKey kept
 
@@ -3897,7 +3916,7 @@ keptUrls kind through = case kind of
 -- digest gives its store path.
 fetchIngestion :: FetchKind -> FileIngestionMethod
 fetchIngestion kind = case kind of
-  FileFetch -> FlatIngestion
+  FileFetch _ -> FlatIngestion
   ArchiveFetch _ -> NarIngestion
 
 -- | A fetch that downloads what a URL serves and keeps it in the session's
@@ -3914,19 +3933,19 @@ fetchIngestion kind = case kind of
 -- its own alone.  A session with no cache downloads each time and keeps
 -- nothing.
 --
--- The caller gives the kind of fetch, the URL, the name the result is
--- stored under, what a held copy is held to before it is the result, and
--- how a body is downloaded (given the held copy to ask about) and added to
--- the store (giving the store path and what the entry keeps of it).
+-- The caller gives the kind of fetch, the URL, the name a download is stored
+-- under, what a held copy is held to before it is the result, and how a body
+-- is downloaded (given the held copy to ask about) and added to the store
+-- (giving the store path and what the entry keeps of it).
 cachedFetch ::
   FetchKind ->
   Text ->
-  Text ->
+  (Downloaded -> EvalIO Text) ->
   (Downloaded -> EvalIO ()) ->
   (Maybe (ETag, Entry) -> IO (Either Text (Delivery Entry body))) ->
-  (body -> EvalIO (Either FetchFailure (Text, Downloaded))) ->
+  (Provenance -> body -> EvalIO (Either FetchFailure (Text, Downloaded))) ->
   EvalIO (Either FetchFailure (Text, Downloaded))
-cachedFetch kind url name hold download store = do
+cachedFetch kind url nameOf hold download store = do
   available <- EvalIO (asks esDownloadCache) >>= wrapIO
   case available of
     Nothing -> transfer Nothing Nothing
@@ -3936,6 +3955,7 @@ cachedFetch kind url name hold download store = do
       held <- case recorded of
         Nothing -> pure Nothing
         Just entry -> do
+          name <- nameOf (entryDownloaded entry)
           valid <- entryHeld name method entry
           pure (entry <$ guard valid)
       let decision = case kind of
@@ -3946,17 +3966,18 @@ cachedFetch kind url name hold download store = do
         UseHeld entry -> reuse entry
         Revalidate entry -> transfer (Just cache) (Just entry)
   where
-    key = fetchKey kind url name
+    key = fetchKey kind url
     method = fetchIngestion kind
     reuse entry = do
       hold (entryDownloaded entry)
+      name <- nameOf (entryDownloaded entry)
       Right . (,entryDownloaded entry) <$> heldPath name method entry
     transfer cache held = do
       delivered <- wrapIO (download (held >>= validatorOf))
       case delivered of
         Left message -> failedTransfer held message
         Right (Delivered provenance body) -> do
-          stored <- store body
+          stored <- store provenance body
           for_ stored (keep cache provenance (pvETag provenance))
           pure stored
         Right (NotModified entry provenance) -> do
@@ -3970,7 +3991,7 @@ cachedFetch kind url name hold download store = do
       Just etag -> Just (etag, entry)
       Nothing -> Nothing
     failedTransfer held message = case (kind, held) of
-      (FileFetch, Just entry) -> do
+      (FileFetch _, Just entry) -> do
         warnMessage (message <> "; using cached version")
         reuse entry
       _ -> pure (Left (FetchFailure [] message))
@@ -4009,15 +4030,17 @@ keepDownload cache key urls validator downloaded = do
 clockSeconds :: EvalIO Int64
 clockSeconds = wrapIO (floor <$> getPOSIXTime)
 
--- | Hash a fetched tree's NAR, hold it to what the function given holds it
--- to, and restore it at the store path its name and hash give, as a fetch
--- result.  The tree's files are read from the scratch directory the fetch
--- wrote them to.
-storeArchive :: FilePath -> Text -> (Downloaded -> EvalIO ()) -> DatedTree Blob -> EvalIO (Text, Downloaded)
-storeArchive scratch name hold (DatedTree tree modified) = do
+-- | Hash a fetched tree's NAR, hold it to what the second function given
+-- holds it to, and restore it at the store path that its hash and the name
+-- the first gives make, as a fetch result.  The tree's files are read from
+-- the scratch directory the fetch wrote them to.  The URL the server says the
+-- archive stays at goes with it, if there is one.
+storeArchive :: FilePath -> (Downloaded -> EvalIO Text) -> (Downloaded -> EvalIO ()) -> Maybe Text -> DatedTree Blob -> EvalIO (Text, Downloaded)
+storeArchive scratch nameOf hold immutable (DatedTree tree modified) = do
   Hash.NixHash digest <- wrapIO (treeNarHash scratch tree)
-  let downloaded = Downloaded {downloadedDigest = digest, downloadedModified = modified}
+  let downloaded = Downloaded {downloadedDigest = digest, downloadedModified = modified, downloadedImmutable = immutable}
   hold downloaded
+  name <- nameOf downloaded
   sp <- storePathOrThrow (makeFixedOutputPath name "sha256" NarIngestion digest)
   let destPath = canonicalStorePathText sp
   writtenFor Fetched sp (NarWrite name <$> wrapIO (treeNarBytes scratch tree)) $
