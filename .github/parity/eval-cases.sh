@@ -4508,6 +4508,8 @@ if upstreamAtLeast 2.34.9; then
     withConfig "$mode = true" refused "under $mode a file outside behind a link is named by the link" "builtins.readFile $fixture/link-to-dir/data.txt"
   done
   NIX_PATH="s=$fixture/lookup-root" withConfig "restrict-eval = true" refused "under restrict-eval a file is named by where a link leads out of the roots" "builtins.readFile $fixture/lookup-root/esc/data.txt"
+  printf 'in\n' >"$fixture/lookup-root/in.txt"; ln -s ../sub/../lookup-root/in.txt "$fixture/lookup-root/back"
+  NIX_PATH="s=$fixture/lookup-root" withConfig "restrict-eval = true" check "TRIAL a link out and back with .." "builtins.readFile $fixture/lookup-root/back"
 fi
 echo
 
