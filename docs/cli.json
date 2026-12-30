@@ -996,6 +996,261 @@
       ]
     },
     {
+      "description": "Prints the reference of the flake `FLAKE` refers to as the registries give it and as it locks the tree that was fetched, its description, the store path of its tree, its revision, how many revisions led to it and when it was last modified, in this machine's time zone, as `nix flake metadata` does. A fingerprint follows, which two flakes have in common only where their outputs are the same, and then the inputs as a tree, each with the reference it is locked to and the time of that in UTC. With `--json` it prints all that as an object, with the lock file in it.\n\nA line is left out where there is nothing to say: a flake that is not locked, as a Git work tree with changes, has no locked reference, and one whose lock file has an input that is not locked has no fingerprint. Nothing of the outputs is evaluated.\n\nWhat the flake asks for in its `nixConfig` is not used. `--accept-flake-config` and `--no-accept-flake-config` are taken and have no effect.\n\nThe experimental feature `flakes` has to be on. An input that the flake's lock file does not lock is locked, and the file written, as `flake lock` writes it, unless `--no-write-lock-file`, `--no-update-lock-file` or `--override-input` is given.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "metadata"
+          ],
+          "command": "nova-nix flake metadata",
+          "description": "Print what is known of the working directory's flake.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "flake",
+            "metadata",
+            "github:NixOS/patchelf",
+            "--json"
+          ],
+          "command": "nova-nix flake metadata github:NixOS/patchelf --json",
+          "description": "Print the revision that a branch is at, and the rest, as JSON.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake metadata",
+      "synopsis": [
+        {
+          "summary": "Print what is known of a flake and its inputs",
+          "usage": "nova-nix flake metadata FLAKE"
+        },
+        {
+          "summary": "Print it of the working directory's flake",
+          "usage": "nova-nix flake metadata"
+        }
+      ]
+    },
+    {
+      "description": "Does what `flake metadata` does, and warns that this name for it is deprecated, as `nix flake info` does.\n\nWhat the flake asks for in its `nixConfig` is not used. `--accept-flake-config` and `--no-accept-flake-config` are taken and have no effect.\n\nThe experimental feature `flakes` has to be on. An input that the flake's lock file does not lock is locked, and the file written, as `flake lock` writes it, unless `--no-write-lock-file`, `--no-update-lock-file` or `--override-input` is given.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "info"
+          ],
+          "command": "nova-nix flake info",
+          "description": "Print what is known of the working directory's flake.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake info",
+      "synopsis": [
+        {
+          "summary": "Print what `flake metadata` prints, under a deprecated name",
+          "usage": "nova-nix flake info FLAKE"
+        },
+        {
+          "summary": "Print it of the working directory's flake",
+          "usage": "nova-nix flake info"
+        }
+      ]
+    },
+    {
+      "description": "Fetches the tree that `FLAKE` names into the store, as `nix flake prefetch` does, and says on stderr where it is and what its NAR hash is, or with `--json` prints an object with both and with the reference as it was fetched and as it locks the tree. The tree need not hold a flake.\n\nThe registries are asked of any reference, also of one that is no flake ID, whatever `use-registries` says.\n\nWhat the flake asks for in its `nixConfig` is not used. `--accept-flake-config` and `--no-accept-flake-config` are taken and have no effect.\n\nThe experimental feature `flakes` has to be on.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "prefetch",
+            "github:NixOS/patchelf",
+            "--out-link",
+            "patchelf-source"
+          ],
+          "command": "nova-nix flake prefetch github:NixOS/patchelf --out-link patchelf-source",
+          "description": "Fetch a repository, and keep it in the store with a link.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "flake",
+            "prefetch",
+            "--json",
+            "https://example.org/source.tar.gz"
+          ],
+          "command": "nova-nix flake prefetch --json https://example.org/source.tar.gz",
+          "description": "Print the NAR hash of an archive.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake prefetch",
+      "synopsis": [
+        {
+          "summary": "Put the tree a flake reference names into the store",
+          "usage": "nova-nix flake prefetch FLAKE"
+        },
+        {
+          "summary": "Put the working directory's flake there",
+          "usage": "nova-nix flake prefetch"
+        }
+      ]
+    },
+    {
+      "description": "Fetches every input that the lock file of the flake `FLAKE` refers to names, at any depth, into the store, as `nix flake prefetch-inputs` does, and says on stderr which one it is fetching. Where one cannot be fetched it says why and goes on with the others, and ends with status 1.\n\nWhat the flake asks for in its `nixConfig` is not used. `--accept-flake-config` and `--no-accept-flake-config` are taken and have no effect.\n\nThe experimental feature `flakes` has to be on. An input that the flake's lock file does not lock is locked, and the file written, as `flake lock` writes it, unless `--no-write-lock-file`, `--no-update-lock-file` or `--override-input` is given.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "prefetch-inputs"
+          ],
+          "command": "nova-nix flake prefetch-inputs",
+          "description": "Fetch the inputs of the working directory's flake.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake prefetch-inputs",
+      "synopsis": [
+        {
+          "summary": "Put the inputs of a flake into the store",
+          "usage": "nova-nix flake prefetch-inputs FLAKE"
+        },
+        {
+          "summary": "Put those of the working directory's flake there",
+          "usage": "nova-nix flake prefetch-inputs"
+        }
+      ]
+    },
+    {
+      "description": "Fetches the flake `FLAKE` refers to and every input its lock file names, at any depth, into the store, as `nix flake archive` does, so that it can be evaluated with no network. With `--json` it prints their store paths, each input's under its name. Without it nothing is printed.\n\nWith `--dry-run` the flake itself is still fetched, and its lock file written, but no input is fetched beyond what locking takes: their paths are worked out from the NAR hashes in the lock file. `--to`, which upstream copies the trees to another store with, is not implemented.\n\nWhat the flake asks for in its `nixConfig` is not used. `--accept-flake-config` and `--no-accept-flake-config` are taken and have no effect.\n\nThe experimental feature `flakes` has to be on. An input that the flake's lock file does not lock is locked, and the file written, as `flake lock` writes it, unless `--no-write-lock-file`, `--no-update-lock-file` or `--override-input` is given.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "archive"
+          ],
+          "command": "nova-nix flake archive",
+          "description": "Fetch everything the working directory's flake is made from.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "flake",
+            "archive",
+            "--json",
+            "--dry-run"
+          ],
+          "command": "nova-nix flake archive --json --dry-run",
+          "description": "Print the store paths of a flake and its inputs, and fetch no input.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake archive",
+      "synopsis": [
+        {
+          "summary": "Put a flake and all its inputs into the store",
+          "usage": "nova-nix flake archive FLAKE"
+        },
+        {
+          "summary": "Put the working directory's flake there",
+          "usage": "nova-nix flake archive"
+        }
+      ]
+    },
+    {
+      "description": "Clones the Git repository of the flake `FLAKE` refers to into the directory `PATH`, as `nix flake clone` does, and checks out the branch or the tag the reference names. A repository of GitHub, GitLab or SourceHut is cloned over HTTPS. Git does it, and may ask for a password. A reference with a revision is refused.\n\nThe tree of any other reference, such as a `path:` or a tarball's, is fetched and copied to `PATH`, where nothing may be yet. The registries are asked of any reference, as by `flake prefetch`.\n\nWhat the flake asks for in its `nixConfig` is not used. `--accept-flake-config` and `--no-accept-flake-config` are taken and have no effect.\n\nThe experimental feature `flakes` has to be on.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "clone",
+            "github:NixOS/patchelf",
+            "--dest",
+            "patchelf"
+          ],
+          "command": "nova-nix flake clone github:NixOS/patchelf --dest patchelf",
+          "description": "Clone a repository of GitHub's.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake clone",
+      "synopsis": [
+        {
+          "summary": "Clone a flake's repository",
+          "usage": "nova-nix flake clone FLAKE --dest PATH"
+        },
+        {
+          "summary": "Clone the repository of the working directory's flake",
+          "usage": "nova-nix flake clone --dest PATH"
+        }
+      ]
+    },
+    {
+      "description": "Makes the files of a template in the working directory, as `nix flake init` does, and says on stderr what it wrote. The template is what `--template` refers to, a flake's reference, a `#` and the name of one of its `templates`, or the default of the flake that the registries know as `templates`. With no name it is `templates.default` of the flake, or else its `defaultTemplate`. The flake is evaluated purely unless `--impure` is given, and the settings it asks for in its `nixConfig` are used as for a target that is a flake's output. A file that is there already stays as it is: one with other contents is named, the rest is written, and the status is 1. No file is executable, whatever it is in the template. In the top directory of a Git repository the new files are made known to Git with `git add --intent-to-add`, and the template's `welcomeText` ends what is said.\n\nNothing is written outside the directory. A link that is there in the place of a directory of the template is not followed, a template with a name that this machine cannot give a file, or with two that would be one file, is refused before anything is written, and a `.git` in it is left out with a warning.\n\nThe experimental feature `flakes` has to be on.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "init"
+          ],
+          "command": "nova-nix flake init",
+          "description": "Start a flake from the default template.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "flake",
+            "init",
+            "--template",
+            "github:NixOS/templates#rust"
+          ],
+          "command": "nova-nix flake init --template 'github:NixOS/templates#rust'",
+          "description": "Start one from the template `rust` of another flake.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake init",
+      "synopsis": [
+        {
+          "summary": "Make the files of a flake template in the working directory",
+          "usage": "nova-nix flake init"
+        }
+      ]
+    },
+    {
+      "description": "Makes the files of a template in `DIRECTORY`, as `nix flake new` does, and the directory first if it is not there, and says on stderr what it wrote. The template is what `--template` refers to, a flake's reference, a `#` and the name of one of its `templates`, or the default of the flake that the registries know as `templates`. With no name it is `templates.default` of the flake, or else its `defaultTemplate`. The flake is evaluated purely unless `--impure` is given, and the settings it asks for in its `nixConfig` are used as for a target that is a flake's output. A file that is there already stays as it is: one with other contents is named, the rest is written, and the status is 1. No file is executable, whatever it is in the template. In the top directory of a Git repository the new files are made known to Git with `git add --intent-to-add`, and the template's `welcomeText` ends what is said.\n\nNothing is written outside the directory. A link that is there in the place of a directory of the template is not followed, a template with a name that this machine cannot give a file, or with two that would be one file, is refused before anything is written, and a `.git` in it is left out with a warning.\n\nThe experimental feature `flakes` has to be on.",
+      "examples": [
+        {
+          "arguments": [
+            "flake",
+            "new",
+            "project"
+          ],
+          "command": "nova-nix flake new project",
+          "description": "Start a flake in a new directory.",
+          "output": []
+        },
+        {
+          "arguments": [
+            "flake",
+            "new",
+            "project",
+            "-t",
+            "github:NixOS/templates#rust"
+          ],
+          "command": "nova-nix flake new project -t 'github:NixOS/templates#rust'",
+          "description": "Start one from the template `rust` of another flake.",
+          "output": []
+        }
+      ],
+      "name": "nova-nix flake new",
+      "synopsis": [
+        {
+          "summary": "Make a directory with the files of a flake template",
+          "usage": "nova-nix flake new DIRECTORY"
+        }
+      ]
+    },
+    {
       "description": "Copies the closure of each `PATH`, or with `--all` every valid path except derivations, to the binary cache at `URL`. A `PATH` is a store path, in full or as its base name; a derivation is refused, since a binary cache serves outputs. Paths the cache already holds are skipped, and every NAR is in place before any narinfo announces it. A narinfo carries the signatures the store holds of its path, and the path's content address, as the narinfo upstream's `nix copy` writes does; a signature whose key name is not UTF-8 is left out, with a warning, where upstream writes the name's bytes. An `http://` or `https://` `URL` is a nova-cache server, which adds its own signature to what it receives, and a narinfo is read back to check that the server signed it. A `file://` `URL` names a directory, which gets the layout upstream's `nix copy --to file://` writes, so that any web server can serve it and a substituter can read it through the same `URL`: `nix-cache-info`, a narinfo for each path, signed with the secret key in `--secret-key-file`, and the NARs under `nar/`. The key file is one `key generate-secret` writes, or upstream's `nix key generate-secret` or `nix-store --generate-binary-cache-key`, and a substituter of the cache trusts the public key `key convert-secret-to-public` prints for it. It prints how many paths it pushed and how many the cache already held. Through a daemon (see `--store`) each path's references, NAR hash, deriver, signatures and content address are the daemon's, and its files are read from the store's directory, as upstream's client of a daemon on the same machine reads them.",
       "examples": [
         {
@@ -2514,6 +2769,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Add a search path entry (repeatable), ahead of the entries of `nix-path`; `PATH` may be the URL of an archive, which is downloaded into the store and unpacked",
@@ -2536,6 +2793,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Set `nix-path` to `ENTRIES`, separated by spaces, in place of what `nix.conf` and `NIX_PATH` gave it (repeatable, in order with `--extra-nix-path`)",
@@ -2557,6 +2816,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Add `ENTRIES`, separated by spaces, after the entries `nix-path` has (repeatable, in order with `--nix-path`)",
@@ -2616,6 +2877,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Confine reads to the search path roots and what the evaluation itself writes, leaving the default search path entries out; fetch only `allowed-uris`",
@@ -2637,6 +2900,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Confine reads as `--restrict-eval` does, with no search path but the bundled `<nix/*>`, no `currentTime`, `currentSystem` or `storePath`, and pinned fetches only (`allowed-uris` applies only under `--restrict-eval`)",
@@ -2658,6 +2923,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Turn pure evaluation off, which `pure-eval` may have on, and which `derivation show` has on for `--expr` whatever that says, as `nix derivation show` does; a later `--pure-eval` turns it on again",
@@ -2681,6 +2948,14 @@
         "nova-nix flake update",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive",
+        "nova-nix flake clone",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Use the settings a flake asks for in its `nixConfig` without asking, as `accept-flake-config = true` does",
@@ -2704,6 +2979,14 @@
         "nova-nix flake update",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive",
+        "nova-nix flake clone",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Ask about the settings a flake asks for, as `accept-flake-config = false` does",
@@ -2727,6 +3010,14 @@
         "nova-nix flake update",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive",
+        "nova-nix flake clone",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Take what refers to the flake `FROM`, such as `nixpkgs`, for the flake `TO` refers to, before any flake registry is looked at",
@@ -2750,6 +3041,14 @@
         "nova-nix flake update",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive",
+        "nova-nix flake clone",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Take each input of the flake `FLAKE` refers to, by its name, for what that flake locks it to, before any flake registry is looked at",
@@ -2775,7 +3074,11 @@
         "nova-nix flake lock",
         "nova-nix flake update",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Lock the input at the path `INPUT`, such as `nixpkgs` or `home-manager/nixpkgs`, to what `FLAKE` refers to in place of what its flake says; the lock file keeps it until the input is updated",
       "name": "--override-input",
@@ -2789,7 +3092,11 @@
         "nova-nix flake lock",
         "nova-nix flake update",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Read `FILE` in place of the flake's `flake.lock`; it needs the setting `allow-dirty`",
       "name": "--reference-lock-file",
@@ -2803,7 +3110,11 @@
         "nova-nix flake lock",
         "nova-nix flake update",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Write the lock file to `FILE` in place of the flake's `flake.lock`, whether it changed or not",
       "name": "--output-lock-file",
@@ -2816,7 +3127,11 @@
       "commands": [
         "nova-nix flake lock",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Fail when the lock file has to change",
       "name": "--no-update-lock-file",
@@ -2828,7 +3143,11 @@
       "argument": null,
       "commands": [
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Use the inputs as they are locked now and write no lock file",
       "name": "--no-write-lock-file",
@@ -2894,6 +3213,43 @@
       ]
     },
     {
+      "argument": "PATH",
+      "commands": [
+        "nova-nix flake prefetch"
+      ],
+      "description": "Make `PATH` a link to the tree, which keeps it in the store",
+      "name": "--out-link",
+      "spellings": [
+        "-o",
+        "--out-link"
+      ]
+    },
+    {
+      "argument": "PATH",
+      "commands": [
+        "nova-nix flake clone"
+      ],
+      "description": "Clone into the directory `PATH`, which is made",
+      "name": "--dest",
+      "spellings": [
+        "-f",
+        "--dest"
+      ]
+    },
+    {
+      "argument": "FLAKE",
+      "commands": [
+        "nova-nix flake init",
+        "nova-nix flake new"
+      ],
+      "description": "Use the template that `FLAKE` refers to (default `templates`)",
+      "name": "--template",
+      "spellings": [
+        "-t",
+        "--template"
+      ]
+    },
+    {
       "argument": null,
       "commands": [
         "nova-nix flake show"
@@ -2910,7 +3266,11 @@
         "nova-nix flake lock",
         "nova-nix flake update",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Commit the lock file, and nothing else, when it was written in a Git work tree; `commit-lock-file-summary` gives the summary",
       "name": "--commit-lock-file",
@@ -2924,7 +3284,11 @@
         "nova-nix flake lock",
         "nova-nix flake update",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Write a lock file with an input that is not locked but has a NAR hash, such as a Git work tree with changes, as `allow-dirty-locks = true` does",
       "name": "--allow-dirty-locks",
@@ -2938,7 +3302,11 @@
         "nova-nix flake lock",
         "nova-nix flake update",
         "nova-nix flake check",
-        "nova-nix flake show"
+        "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive"
       ],
       "description": "Write no such lock file, as `allow-dirty-locks = false` does",
       "name": "--no-allow-dirty-locks",
@@ -2959,6 +3327,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced",
@@ -2980,6 +3350,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Refuse to build or substitute what a path's context names when `import` or another builtin reads the path, even an output already valid",
@@ -3003,6 +3375,14 @@
         "nova-nix flake update",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive",
+        "nova-nix flake clone",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Turn on the experimental features `FEATURES` names, upstream's names separated by spaces, beside those `experimental-features` turns on: `fetch-tree` adds `builtins.fetchTree`, and `flakes`, which turns it on too, lets `builtins.getFlake` evaluate a flake, and `builtins.fetchTree`, `builtins.parseFlakeRef` and `builtins.flakeRefToString` read a GitHub, GitLab, sourcehut, path or registry reference",
@@ -3024,6 +3404,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Try this binary cache before building",
@@ -3045,6 +3427,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Trust signatures by this public key (`NAME:BASE64`) from any substituter",
@@ -3066,6 +3450,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Build from source if substitution fails",
@@ -3087,6 +3473,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Substitute what a cache holds, as `substitute = true` does",
@@ -3108,6 +3496,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Substitute nothing, and build each missing output, as `substitute = false` does",
@@ -3128,6 +3518,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Keep the directory of a build that fails, and the rebuild of an output `--check` finds different as `PATH.check`",
@@ -3149,6 +3541,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Kill a builder that has run for `N` seconds, as `timeout` does",
@@ -3169,6 +3563,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Kill a builder that has written nothing to its log for `N` seconds, as `max-silent-time` does",
@@ -3341,6 +3737,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Enable sandboxing",
@@ -3362,6 +3760,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Disable sandboxing",
@@ -3383,6 +3783,8 @@
         "nova-nix derivation show",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix profile add"
       ],
       "description": "Enable sandboxing, but allow builds to disable it",
@@ -3631,6 +4033,7 @@
       "argument": null,
       "commands": [
         "nova-nix build",
+        "nova-nix flake archive",
         "nova-nix store add",
         "nova-nix store gc",
         "nova-nix profile rollback",
@@ -3644,7 +4047,7 @@
         "nova-nix self upgrade",
         "nova-nix self uninstall"
       ],
-      "description": "Say what the command would change, and do not change it: for `build`, list what it would build and download (evaluating the target still writes its `.drv` files and builds what an `import` needs), for `store add`, print the store path it would add, and for `store gc`, the store paths it would delete",
+      "description": "Say what the command would change, and do not change it: for `build`, list what it would build and download (evaluating the target still writes its `.drv` files and builds what an `import` needs), for `flake archive`, work out the store paths of the inputs (the flake itself is still fetched, and its lock file written), for `store add`, print the store path it would add, and for `store gc`, the store paths it would delete",
       "name": "--dry-run",
       "spellings": [
         "--dry-run"
@@ -3739,9 +4142,13 @@
         "nova-nix print-dev-env",
         "nova-nix trust",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake archive",
         "nova-nix profile list"
       ],
-      "description": "Print JSON: the environment in place of the script, the profile's `manifest.json` in place of its packages' lines, or the report or the flake's outputs in place of their lines",
+      "description": "Print JSON: the environment in place of the script, the profile's `manifest.json` in place of its packages' lines, or what the others say in place of their lines",
       "name": "--json",
       "spellings": [
         "--json"
@@ -3754,6 +4161,10 @@
         "nova-nix trust",
         "nova-nix derivation show",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake archive",
         "nova-nix profile list"
       ],
       "description": "Indent the JSON the command prints, as when stdout is a terminal: all of `derivation show`'s output, and what `--json` prints for the others",
@@ -3769,6 +4180,10 @@
         "nova-nix trust",
         "nova-nix derivation show",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake archive",
         "nova-nix profile list"
       ],
       "description": "Print the JSON the command prints on one line, as when stdout is not a terminal: all of `derivation show`'s output, and what `--json` prints for the others",
@@ -3858,6 +4273,14 @@
         "nova-nix flake update",
         "nova-nix flake check",
         "nova-nix flake show",
+        "nova-nix flake metadata",
+        "nova-nix flake info",
+        "nova-nix flake prefetch",
+        "nova-nix flake prefetch-inputs",
+        "nova-nix flake archive",
+        "nova-nix flake clone",
+        "nova-nix flake init",
+        "nova-nix flake new",
         "nova-nix push",
         "nova-nix store add",
         "nova-nix store add-fixed",
