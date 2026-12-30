@@ -215,6 +215,7 @@ library
     Nix.Fetch.WorkTree
     Nix.Fetch.Zip
     Nix.FileRead
+    Nix.Flake.Attribute
     Nix.Flake.Directory
     Nix.Flake.Lock
     Nix.Flake.Ref
@@ -234,6 +235,7 @@ library
     Nix.SearchPath
     Nix.StateDir
     Nix.Substituter
+    Nix.Suggestion
     Nix.Toml
     Nix.Trust
     Nix.Trust.Fetch
