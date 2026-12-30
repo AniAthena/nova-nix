@@ -632,10 +632,17 @@ so these are stricter than upstream's:
 - `trusted-settings.json`, which keeps the answers, is not read from a relative
   `NIX_DATA_HOME` or `XDG_DATA_HOME`, which would be a directory of the flake's
 
+### Checking a flake's outputs
+
+In what `flake check` says, a control character in an attribute's name or a
+template's path is written as an escape such as `\u001b`, where upstream writes
+most of them to a terminal as they are. A flake could otherwise change the
+terminal, or make a line that looks like one of the command's own.
+
 ### What nova-nix does not implement
 
-- The flake commands other than `flake lock` and `flake update`, `nix-shell` and
-  `nix-env`, and `nix profile upgrade`.
+- The flake commands other than `flake check`, `flake lock` and `flake update`,
+  `nix-shell` and `nix-env`, and `nix profile upgrade`.
 - `builtins.fetchMercurial`, and the Mercurial inputs of `builtins.fetchTree`
   and of flakes.
 - The checks of a build's outputs ([Builds](#builds)).

@@ -21,6 +21,7 @@ module Command.Target
     -- * Evaluating a target
     FlakeOutput (..),
     withFlakeOutput,
+    flakeOutputs,
     HeldDerivation (..),
     evalTargetDerivations,
     evalTargetInstallable,
@@ -247,15 +248,20 @@ flakeOutput :: FlakeTarget -> EvalIO FlakeOutput
 flakeOutput target = do
   registries <- registriesFor FlagsAndGlobal <$> evalPolicy
   callable <- openNamedFlake (ftFlake target) >>= lockedFlake (LockTerms registries (LockRequest Map.empty (TheseInputs Set.empty) LockUnlocked) flakeLock (refuseChangedLock shown)) shown
-  outputs <- callableValue callable >>= outputsOf
+  outputs <- flakeOutputs (ftFlake target) callable
   (path, value) <- findAttribute (lookUpOutput outputs) shown (ftCandidates target) >>= either throwEvalError pure
   pure (FlakeOutput callable path value)
   where
     shown = nfShown (ftFlake target)
-    outputsOf = \case
-      VAttrs whole -> attrSetLookup "outputs" whole >>= maybe noOutputs pure
-      _ -> noOutputs
-    noOutputs = throwEvalError ("flake '" <> shown <> "' has no outputs")
+
+-- | The outputs of a named flake, given what calling it takes.
+flakeOutputs :: NamedFlake -> CallableFlake -> EvalIO Thunk
+flakeOutputs named callable =
+  callableValue callable >>= \case
+    VAttrs whole -> attrSetLookup "outputs" whole >>= maybe noOutputs pure
+    _ -> noOutputs
+  where
+    noOutputs = throwEvalError ("flake '" <> nfShown named <> "' has no outputs")
 
 -- | Refuse a flake, given as messages call it, whose lock file does not lock
 -- what its @flake.nix@ says of its inputs, naming what would change and the

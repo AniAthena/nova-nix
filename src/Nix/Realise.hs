@@ -87,6 +87,7 @@ module Nix.Realise
     realiseFailureMessage,
     noOutputsMessage,
     cannotBuildMessage,
+    dependenciesFailed,
     refusedBuildMessage,
     LogCommand (..),
     buildLogTailMessage,
@@ -298,7 +299,7 @@ data Reach s
 -- A cache that cannot be asked ends them where it does ('Left'), as
 -- upstream's goal throws then, which ends the build.
 --
--- Without @keep-going@, which nova-nix does not offer, the goal waiting on
+-- Without @keep-going@, which a realisation here does not take, the goal waiting on
 -- these stops waiting at the first of them that fails and drops the rest
 -- (@Goal::waiteeDone@ at 2.24.9, @Goal::work@ in goal.cc at 2.36.0).  A
 -- dropped goal already copying its path finishes the copy, and one still
@@ -866,7 +867,8 @@ buildLogTailMessage command drvPath = \case
 -- | Upstream's report that a derivation was not built because one it needs
 -- failed ('cannotBuildMessage').  It counts the dependencies that failed:
 -- a failed goal ends every other its dependent waits on unless
--- @keep-going@ is set, which nova-nix does not offer, so the count is one.
+-- @keep-going@ is set, which a realisation here does not take, so the count
+-- is one.
 dependencyFailedMessage :: StorePath -> Maybe Derivation -> Text
 dependencyFailedMessage drvPath drv = cannotBuildMessage drvPath drv (dependenciesFailed 1)
 
@@ -1495,7 +1497,7 @@ failureReach failure = case failure of
 --
 -- The first failure stops the call, as a failed goal ends every other
 -- unless @keep-going@ is set (@Worker::removeGoal@ in worker.cc),
--- which nova-nix does not offer.  One that upstream's goals throw, such
+-- which a realisation here does not take.  One that upstream's goals throw, such
 -- as a cache that cannot be asked, is reported as it is.  Any other is
 -- reported as it is when every other request was realised, unless it arose
 -- in an input no request asked for, which is reported beneath the request

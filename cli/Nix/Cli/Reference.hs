@@ -102,6 +102,7 @@ data CommandName
   | DerivationShowCommand
   | FlakeLockCommand
   | FlakeUpdateCommand
+  | FlakeCheckCommand
   | PushCommand
   | StoreAddCommand
   | StoreAddFixedCommand
@@ -205,6 +206,7 @@ commandWords name = case name of
   DerivationShowCommand -> ["derivation", "show"]
   FlakeLockCommand -> ["flake", "lock"]
   FlakeUpdateCommand -> ["flake", "update"]
+  FlakeCheckCommand -> ["flake", "check"]
   PushCommand -> ["push"]
   StoreAddCommand -> ["store", "add"]
   StoreAddFixedCommand -> ["store", "add-fixed"]
@@ -591,6 +593,24 @@ command name = case name of
           Example "Update every input of the working directory's flake." ("flake" :| ["update"]) []
             :| [ Example "Update `nixpkgs` alone." ("flake" :| ["update", "nixpkgs"]) [],
                  Example "Update the inputs of another flake and commit its lock file." ("flake" :| ["update", "--flake", "./project", "--commit-lock-file"]) []
+               ]
+      }
+  FlakeCheckCommand ->
+    CommandEntry
+      { commandForms =
+          Form "FLAKE" "Check the outputs of a flake, and build its checks"
+            :| [Form "" "Check those of the working directory's flake"],
+        commandDescription =
+          "Evaluates the outputs of the flake `FLAKE` refers to and holds each to what its name says it is, as `nix flake check` does: `packages`, `devShells`, `checks` and `formatter` hold derivations by system, `apps` apps, `overlays` functions of `final`, `templates` a path and a description, `nixosModules` modules, `nixosConfigurations` systems, `bundlers` functions by system and `hydraJobs` derivations at any depth. What `legacyPackages` holds is not looked at. An output of another name is warned of unless another tool gives it a meaning, and so is one with an old name, such as `defaultPackage`."
+            :| [ "Then it builds each `checks.SYSTEM.NAME` of this machine's system, one derivation after another. What the store holds or a cache has is neither built nor downloaded. The outputs of other systems are left out, and those systems named at the end, unless `--all-systems` is given.",
+                 "It ends at the first thing that is wrong, with status 1, or with `--keep-going` once it has reported everything. Import from derivation is refused in `hydraJobs`, as Hydra refuses it, unless `allow-import-from-derivation` is set.",
+                 "The settings the flake asks for in its `nixConfig` are used as `accept-flake-config` says: once the user has allowed them, for the evaluation and for the builds.",
+                 flakeUse
+               ],
+        commandExamples =
+          Example "Check the working directory's flake." ("flake" :| ["check"]) []
+            :| [ Example "Check that a flake evaluates for every system, and build nothing." ("flake" :| ["check", "--no-build", "--all-systems"]) [],
+                 Example "Report every failure of another flake." ("flake" :| ["check", "./project", "--keep-going"]) []
                ]
       }
   PushCommand ->
@@ -1021,6 +1041,10 @@ flakeLockPlace = "The file is written beside `flake.nix` in the flake's director
 flakeLockSettings :: Text
 flakeLockSettings = "The experimental feature `flakes` has to be on. The settings the flake asks for in its `nixConfig` are used as for a target that is a flake's output, and what was downloaded before is asked for again whatever `tarball-ttl` says."
 
+-- | What the commands that evaluate a flake as a whole do with its lock file.
+flakeUse :: Text
+flakeUse = "The experimental feature `flakes` has to be on. An input that the flake's lock file does not lock is locked, and the file written, as `flake lock` writes it, unless `--no-write-lock-file`, `--no-update-lock-file` or `--override-input` is given."
+
 -- | How a command reads a target that names an output of a flake.
 flakeTargets :: Text
 flakeTargets = "A target that holds a `#`, or starts with `flake:`, `path:`, `github:`, `gitlab:`, `sourcehut:`, `git+`, `hg+`, `tarball+` or `file+`, names an output of a flake, for which the experimental feature `flakes` has to be on: it is the flake's reference, a `#` and an attribute, such as `'.#hello'` or `'github:NixOS/nixpkgs#hello'`. Any other target, and any that `--file` gives, is a file or a directory, one that holds a `flake.nix` too: `.` is its `default.nix`, and `'.#'` the flake. The path in a reference is from the working directory and leads to the flake it is in, in the first directory from there up that holds a `flake.nix`, and in a Git work tree the flake is what Git tracks. The attribute is looked for in `packages.SYSTEM` of the flake's outputs, then in `legacyPackages.SYSTEM`, then in the outputs themselves, and one that starts with a `.` in the outputs alone. With none it is `packages.SYSTEM.default`, or else `defaultPackage.SYSTEM`. The flake is evaluated purely unless `--impure` is given, with its inputs as its `flake.lock` locks them; one whose `flake.lock` does not lock every input is refused, and `flake lock` writes one that does. `--arg` and `--argstr` are refused beside a flake, and so is `-A`. The settings the flake asks for in its `nixConfig` are used as `accept-flake-config` says; a path written there is copied to the store once the setting is allowed."
@@ -1108,6 +1132,12 @@ data FlagName
   | ReferenceLockFileFlag
   | OutputLockFileFlag
   | NoUpdateLockFileFlag
+  | NoWriteLockFileFlag
+  | NoBuildFlag
+  | AllSystemsFlag
+  | KeepGoingFlag
+  | PrintOutPathsFlag
+  | CheckOutLinkFlag
   | CommitLockFileFlag
   | AllowDirtyLocksFlag
   | NoAllowDirtyLocksFlag
@@ -1260,21 +1290,21 @@ flag name = case name of
   ReadWriteModeFlag ->
     long "read-write-mode" Nothing "Write what evaluation makes (`builtins.toFile`, `builtins.path` and the like) to the store and register it, build or substitute what a path's context names, and make the store path `builtins.storePath` or `builtins.appendContext` names valid, substituting it and failing when no cache has it, as `build` does; without it `eval` computes those paths, writes only what a fetcher fetches and a `builtins.path` or `builtins.filterSource` copy of a store path with references that a string with context names, leaves the paths `builtins.storePath` and `builtins.appendContext` name as they are, and of the outputs a path's context names builds only those that may not be substituted, every one under `substitute = false` and otherwise those of a derivation whose `allowSubstitutes` is false while `always-allow-substitutes` is off, refusing to substitute any other" evalOnly
   IncludeFlag ->
-    short 'I' "include" (Just "NAME=PATH") "Add a search path entry (repeatable), ahead of the entries of `nix-path`; `PATH` may be the URL of an archive, which is downloaded into the store and unpacked" evaluating
+    short 'I' "include" (Just "NAME=PATH") "Add a search path entry (repeatable), ahead of the entries of `nix-path`; `PATH` may be the URL of an archive, which is downloaded into the store and unpacked" evaluatingAny
   NixPathFlag ->
-    long "nix-path" (Just "ENTRIES") "Set `nix-path` to `ENTRIES`, separated by spaces, in place of what `nix.conf` and `NIX_PATH` gave it (repeatable, in order with `--extra-nix-path`)" evaluating
+    long "nix-path" (Just "ENTRIES") "Set `nix-path` to `ENTRIES`, separated by spaces, in place of what `nix.conf` and `NIX_PATH` gave it (repeatable, in order with `--extra-nix-path`)" evaluatingAny
   ExtraNixPathFlag ->
-    long "extra-nix-path" (Just "ENTRIES") "Add `ENTRIES`, separated by spaces, after the entries `nix-path` has (repeatable, in order with `--nix-path`)" evaluating
+    long "extra-nix-path" (Just "ENTRIES") "Add `ENTRIES`, separated by spaces, after the entries `nix-path` has (repeatable, in order with `--nix-path`)" evaluatingAny
   ArgFlag ->
     long "arg" (Just "NAME EXPR") "Pass the value of `EXPR` as the argument `NAME` to a function the target evaluates to" evaluating
   ArgStrFlag ->
     long "argstr" (Just "NAME STRING") "Pass `STRING`, as a string, as the argument `NAME` to a function the target evaluates to" evaluating
   RestrictEvalFlag ->
-    long "restrict-eval" Nothing "Confine reads to the search path roots and what the evaluation itself writes, leaving the default search path entries out; fetch only `allowed-uris`" evaluating
+    long "restrict-eval" Nothing "Confine reads to the search path roots and what the evaluation itself writes, leaving the default search path entries out; fetch only `allowed-uris`" evaluatingAny
   PureEvalFlag ->
-    long "pure-eval" Nothing "Confine reads as `--restrict-eval` does, with no search path but the bundled `<nix/*>`, no `currentTime`, `currentSystem` or `storePath`, and pinned fetches only (`allowed-uris` applies only under `--restrict-eval`)" evaluating
+    long "pure-eval" Nothing "Confine reads as `--restrict-eval` does, with no search path but the bundled `<nix/*>`, no `currentTime`, `currentSystem` or `storePath`, and pinned fetches only (`allowed-uris` applies only under `--restrict-eval`)" evaluatingAny
   ImpureFlag ->
-    long "impure" Nothing "Turn pure evaluation off, which `pure-eval` may have on, and which `derivation show` has on for `--expr` whatever that says, as `nix derivation show` does; a later `--pure-eval` turns it on again" evaluating
+    long "impure" Nothing "Turn pure evaluation off, which `pure-eval` may have on, and which `derivation show` has on for `--expr` whatever that says, as `nix derivation show` does; a later `--pure-eval` turns it on again" evaluatingAny
   AcceptFlakeConfigFlag ->
     long "accept-flake-config" Nothing "Use the settings a flake asks for in its `nixConfig` without asking, as `accept-flake-config = true` does" takingFlakes
   NoAcceptFlakeConfigFlag ->
@@ -1292,7 +1322,19 @@ flag name = case name of
   OutputLockFileFlag ->
     long "output-lock-file" (Just "FILE") "Write the lock file to `FILE` in place of the flake's `flake.lock`, whether it changed or not" locking
   NoUpdateLockFileFlag ->
-    long "no-update-lock-file" Nothing "Fail when the lock file has to change" (CommandFlag (FlakeLockCommand :| []))
+    long "no-update-lock-file" Nothing "Fail when the lock file has to change" (CommandFlag (FlakeLockCommand :| [FlakeCheckCommand]))
+  NoWriteLockFileFlag ->
+    long "no-write-lock-file" Nothing "Use the inputs as they are locked now and write no lock file" flakeOutputs
+  NoBuildFlag ->
+    long "no-build" Nothing "Build no check" flakeCheckOnly
+  AllSystemsFlag ->
+    long "all-systems" Nothing "Take the outputs of every system, not this machine's alone" flakeOutputs
+  KeepGoingFlag ->
+    long "keep-going" Nothing "Go on past a failure, and report every one" flakeCheckOnly
+  PrintOutPathsFlag ->
+    long "print-out-paths" Nothing "Print the path of each output of the checks, in the order of the paths of their `.drv` files; outputs a cache has are downloaded" flakeCheckOnly
+  CheckOutLinkFlag ->
+    short 'o' "out-link" (Just "PATH") "Link the outputs of the checks, in the order of the paths of their `.drv` files: `PATH` for the first, `PATH-1` for the second and so on, with `-NAME` after it for an output other than `out`; outputs a cache has are downloaded" flakeCheckOnly
   CommitLockFileFlag ->
     long "commit-lock-file" Nothing "Commit the lock file, and nothing else, when it was written in a Git work tree; `commit-lock-file-summary` gives the summary" locking
   AllowDirtyLocksFlag ->
@@ -1300,21 +1342,21 @@ flag name = case name of
   NoAllowDirtyLocksFlag ->
     long "no-allow-dirty-locks" Nothing "Write no such lock file, as `allow-dirty-locks = false` does" locking
   TraceVerboseFlag ->
-    long "trace-verbose" Nothing "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced" evaluating
+    long "trace-verbose" Nothing "Make `builtins.traceVerbose` behave as `builtins.trace`; without it, the first argument is never forced" evaluatingAny
   NoAllowImportFromDerivationFlag ->
-    long "no-allow-import-from-derivation" Nothing "Refuse to build or substitute what a path's context names when `import` or another builtin reads the path, even an output already valid" evaluating
+    long "no-allow-import-from-derivation" Nothing "Refuse to build or substitute what a path's context names when `import` or another builtin reads the path, even an output already valid" evaluatingAny
   ExtraExperimentalFeaturesFlag ->
     long "extra-experimental-features" (Just "FEATURES") "Turn on the experimental features `FEATURES` names, upstream's names separated by spaces, beside those `experimental-features` turns on: `fetch-tree` adds `builtins.fetchTree`, and `flakes`, which turns it on too, lets `builtins.getFlake` evaluate a flake, and `builtins.fetchTree`, `builtins.parseFlakeRef` and `builtins.flakeRefToString` read a GitHub, GitLab, sourcehut, path or registry reference" takingFlakes
   SubstituterFlag ->
-    long "substituter" (Just "URL") "Try this binary cache before building" evaluating
+    long "substituter" (Just "URL") "Try this binary cache before building" evaluatingAny
   TrustedKeyFlag ->
-    long "trusted-key" (Just "KEY") "Trust signatures by this public key (`NAME:BASE64`) from any substituter" evaluating
+    long "trusted-key" (Just "KEY") "Trust signatures by this public key (`NAME:BASE64`) from any substituter" evaluatingAny
   FallbackFlag ->
-    long "fallback" Nothing "Build from source if substitution fails" evaluating
+    long "fallback" Nothing "Build from source if substitution fails" evaluatingAny
   SubstituteFlag ->
-    long "substitute" Nothing "Substitute what a cache holds, as `substitute = true` does" evaluating
+    long "substitute" Nothing "Substitute what a cache holds, as `substitute = true` does" evaluatingAny
   NoSubstituteFlag ->
-    long "no-substitute" Nothing "Substitute nothing, and build each missing output, as `substitute = false` does" evaluating
+    long "no-substitute" Nothing "Substitute nothing, and build each missing output, as `substitute = false` does" evaluatingAny
   KeepFailedFlag ->
     short 'K' "keep-failed" Nothing "Keep the directory of a build that fails, and the rebuild of an output `--check` finds different as `PATH.check`" building
   TimeoutFlag ->
@@ -1348,11 +1390,11 @@ flag name = case name of
   SetEnvVarFlag ->
     short 's' "set-env-var" (Just "NAME VALUE") "Set the variable `NAME` to `VALUE` (repeatable)" developOnly
   SandboxFlag ->
-    long "sandbox" Nothing "Enable sandboxing" evaluating
+    long "sandbox" Nothing "Enable sandboxing" evaluatingAny
   NoSandboxFlag ->
-    long "no-sandbox" Nothing "Disable sandboxing" evaluating
+    long "no-sandbox" Nothing "Disable sandboxing" evaluatingAny
   RelaxedSandboxFlag ->
-    long "relaxed-sandbox" Nothing "Enable sandboxing, but allow builds to disable it" evaluating
+    long "relaxed-sandbox" Nothing "Enable sandboxing, but allow builds to disable it" evaluatingAny
   ExecWrapperFlag ->
     long "exec-wrapper" (Just "S=PATH") "Run system `S`'s derivations through `PATH` (repeatable), unless `S` is nova-nix's own system or one `extra-platforms` names, e.g. `x86_64-windows=/usr/bin/wine`; refused where the store is reached through a daemon" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, ProfileAddCommand]))
   CacheFlag ->
@@ -1428,7 +1470,7 @@ flag name = case name of
   FixedOutputAccountsFlag ->
     long "fixed-output-accounts" (Just "M") ("Make `M` build accounts for fixed-output builds, `nixfod1` to `nixfodM`, a whole number from 1 to " <> T.pack (show maxSlotCount) <> " (default " <> T.pack (show (unSlotCount defaultFixedOutputSlotCount)) <> ", or as many as there already are if more)") (CommandFlag (DaemonInstallCommand :| []))
   StoreFlag ->
-    long "store" (Just "STORE") "Use `STORE`: `auto`, the default, which opens the store directly when its `.nova-nix` directory can be read and written and otherwise goes through the daemon when its socket, or on Windows its pipe or its service, is there; `daemon`, the daemon at its default address; `unix://PATH`, the daemon at that socket, or on Windows `unix://\\\\.\\pipe\\NAME`, that pipe; `local`, the platform store, opened directly; or a store directory, a path with a path separator in it (`./store` for one in the working directory, since a word on its own is refused, as upstream refuses it), which is the store itself, opened directly. Overrides the `store` setting and `NIX_REMOTE`. `daemon` serves a store it opens itself, so it reads this flag alone, and `daemon install` and `daemon uninstall` take the store the service is for, so all three take `auto` or `local` for the platform store or a store directory. A store that holds paths, none of them under the directory it is opened at, is refused" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeLockCommand, FlakeUpdateCommand, PushCommand, StoreAddCommand, StoreAddFixedCommand, StoreDeleteCommand, StoreGcCommand, StoreOptimiseCommand, ProfileAddCommand, ProfileRemoveCommand, ProfileListCommand, ProfileHistoryCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand, KeyGenerateSecretCommand, KeyConvertSecretToPublicCommand, DaemonCommand, DaemonInstallCommand, DaemonUninstallCommand]))
+    long "store" (Just "STORE") "Use `STORE`: `auto`, the default, which opens the store directly when its `.nova-nix` directory can be read and written and otherwise goes through the daemon when its socket, or on Windows its pipe or its service, is there; `daemon`, the daemon at its default address; `unix://PATH`, the daemon at that socket, or on Windows `unix://\\\\.\\pipe\\NAME`, that pipe; `local`, the platform store, opened directly; or a store directory, a path with a path separator in it (`./store` for one in the working directory, since a word on its own is refused, as upstream refuses it), which is the store itself, opened directly. Overrides the `store` setting and `NIX_REMOTE`. `daemon` serves a store it opens itself, so it reads this flag alone, and `daemon install` and `daemon uninstall` take the store the service is for, so all three take `auto` or `local` for the platform store or a store directory. A store that holds paths, none of them under the directory it is opened at, is refused" (CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeLockCommand, FlakeUpdateCommand, FlakeCheckCommand, PushCommand, StoreAddCommand, StoreAddFixedCommand, StoreDeleteCommand, StoreGcCommand, StoreOptimiseCommand, ProfileAddCommand, ProfileRemoveCommand, ProfileListCommand, ProfileHistoryCommand, ProfileRollbackCommand, ProfileWipeHistoryCommand, KeyGenerateSecretCommand, KeyConvertSecretToPublicCommand, DaemonCommand, DaemonInstallCommand, DaemonUninstallCommand]))
   HelpFlag ->
     long "help" Nothing "Print the commands, flags and settings, and exit" GlobalFlag
   VersionFlag ->
@@ -1455,11 +1497,15 @@ flag name = case name of
     -- those that evaluate.
     evaluating = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, ProfileAddCommand])
     -- Those that evaluate, or write a flake's lock file.
-    takingFlakes = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeLockCommand, FlakeUpdateCommand, ProfileAddCommand])
-    locking = CommandFlag (FlakeLockCommand :| [FlakeUpdateCommand])
+    takingFlakes = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeLockCommand, FlakeUpdateCommand, FlakeCheckCommand, ProfileAddCommand])
+    -- Those that evaluate a target or a flake's outputs.
+    evaluatingAny = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, FlakeCheckCommand, ProfileAddCommand])
+    locking = CommandFlag (FlakeLockCommand :| [FlakeUpdateCommand, FlakeCheckCommand])
+    flakeOutputs = CommandFlag (FlakeCheckCommand :| [])
+    flakeCheckOnly = CommandFlag (FlakeCheckCommand :| [])
     -- The commands whose builds keep-failed can keep: trust builds only
     -- with builtins, which keep nothing.
-    building = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, DerivationShowCommand, ProfileAddCommand])
+    building = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, DerivationShowCommand, FlakeCheckCommand, ProfileAddCommand])
 
 -- ---------------------------------------------------------------------------
 -- Configuration

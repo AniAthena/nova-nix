@@ -179,6 +179,8 @@ module Nix.Config
     -- * Settings a source set
     AssignedSettings (..),
     assignedSettings,
+    isAssigned,
+    allowImportFromDerivationKey,
     storeSettingOverrides,
 
     -- * Parsing and folding
@@ -1773,6 +1775,10 @@ instance Semigroup AssignedSettings where
 assignedSettings :: [ConfigAssignment] -> AssignedSettings
 assignedSettings assignments =
   AssignedSettings (Set.fromList [settingKey setting | ConfigAssignment name _ <- assignments, Just (setting, _) <- [resolveName name]])
+
+-- | Whether the assignments set a setting, given by the setting's own name.
+isAssigned :: ByteString -> AssignedSettings -> Bool
+isAssigned key (AssignedSettings keys) = key `Set.member` keys
 
 -- | The overrides a client sends a daemon: each setting a source set that
 -- upstream's client sends from its store library or its file transfer,
