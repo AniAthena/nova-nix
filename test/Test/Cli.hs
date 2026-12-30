@@ -1699,6 +1699,10 @@ testEvalOutputCLI = do
         rawBytes <- evalExpr ["--raw"] ("builtins.readFile " <> nixQuotedPath (at "latin1.bin"))
         rawOutPath <- evalExpr ["--raw", "--strict"] "{ outPath = \"/o\"; }"
         rawInteger <- evalExpr ["--raw"] "1"
+        selected <- evalWith ["--json", "-A", "a.b"] ["--expr", "{ a = { c ? 1 }: { b = c + 1; }; }"]
+        selectedBeside <- evalWith ["--json", "--file", at "located.nix"] ["a"]
+        selectedAterm <- evalWith ["--aterm", "--expr", "{ d = derivation { name = \"x\"; system = \"x86_64-linux\"; builder = \"/b\"; }; }"] ["d"]
+        selectedAbsent <- evalWith ["--json", "-A", "b"] ["--expr", "{ a = 1; }"]
         warned <- evalExpr [] "let or = 1; in [ 1 or ]"
         warnedUnbound <- evalExpr [] "[ g or ]"
         warnedArgument <- evalExpr ["--arg", "a", "let or = 1; in [ 1 or ]"] "{ a }: let or = 2; in builtins.length a + builtins.length [ 2 or ]"
@@ -1707,6 +1711,11 @@ testEvalOutputCLI = do
             runTest "--json refuses a value nothing forced, with status 1 and nothing on stdout, and --strict writes it" $
               refusedWith "cannot convert a thunk to JSON" jsonThunk
                 `andThen` wrote "{\"a\":2,\"b\":[true,null]}\n" jsonStrict,
+            runTest "-A, or an argument beside --file or --expr, selects what is written, each function on the way called" $
+              wrote "2\n" selected
+                `andThen` wrote "1\n" selectedBeside
+                `andThen` (let (code, out, _) = selectedAterm in assertEqual "aterm" (ExitSuccess, True) (code, "Derive(" `BS.isPrefixOf` out))
+                `andThen` refusedWith "error: attribute 'b' in selection path 'b' not found" selectedAbsent,
             runTest "--json refuses a function" $ refusedWith "cannot convert a function to JSON" jsonFunction,
             runTest "the last output flag gives the output, and --no-location changes nothing else" $
               wrote (attrDocument "<int value=\"1\" />") jsonThenXml
@@ -4096,6 +4105,7 @@ testInstantiateCLI = do
       dependency = derivationOf "dependency" ""
       dependent = "let dep = " <> dependency <> "; in " <> derivationOf "dependent" "args = [ \"-c\" \"echo ${dep}\" ]; "
       parsed = fmap Cli.optCommand . Cli.parseArgs
+      targetOf = fmap Cli.commandTarget . parsed
       instantiating = Cli.CmdInstantiate (Cli.FromSource (Cli.TargetExpr "1") Nothing)
   parses <-
     sequence
@@ -4109,7 +4119,7 @@ testInstantiateCLI = do
           assertEqual "a file" (Right (Cli.CmdInstantiate (Cli.FromSource (Cli.TargetFile "f.nix") (Just "a.b")) Nothing)) (parsed ["instantiate", "f.nix", "-A", "a.b"])
             `andThen` assertEqual "a search path name" (Right (Cli.CmdInstantiate (Cli.FromSource (Cli.TargetSearchPath "nixpkgs") (Just "hello")) Nothing)) (parsed ["instantiate", "<nixpkgs>", "--attr", "hello"])
             `andThen` assertEqual "no target" (Right (Cli.CmdInstantiate (Cli.FromSource (Cli.TargetFile "./default.nix") Nothing) Nothing)) (parsed ["instantiate"])
-            `andThen` assertEqual "two targets" (Left "instantiate takes one PATH, <NAME>, - or --expr, not two") (parsed ["instantiate", "a.nix", "b.nix"]),
+            `andThen` assertEqual "two targets" (Left "instantiate takes one PATH, <NAME> or -, not two") (parsed ["instantiate", "a.nix", "b.nix"]),
         -- nix-instantiate reads ./default.nix given no file and nix-build
         -- builds . given no target; a bare nova-nix is still a usage error.
         runTest "eval and instantiate given no target read nix-instantiate's default, build and trust nix-build's, and the rest still ask for one" $
@@ -4124,26 +4134,39 @@ testInstantiateCLI = do
         -- `-` stands for the file each command reads, as upstream's `-`
         -- (nix-instantiate, nix-build) and `--file -` (the nix commands).
         runTest "- names standard input as the target of every command that takes one, and is one target" $
-          let targetOf = \case
-                Cli.CmdEval target -> Just target
-                Cli.CmdInstantiate target _ -> Just target
-                Cli.CmdBuild target _ _ -> Just target
-                Cli.CmdBundle target _ -> Just target
-                Cli.CmdDevelop target _ -> Just target
-                Cli.CmdPrintDevEnv target _ _ -> Just target
-                Cli.CmdTrust target _ _ -> Just target
-                Cli.CmdDerivationShow target _ _ -> Just target
-                Cli.CmdProfileAdd target _ _ -> Just target
-                _ -> Nothing
-              targetCommands = [["eval"], ["instantiate"], ["build"], ["bundle"], ["develop"], ["print-dev-env"], ["trust"], ["derivation", "show"], ["profile", "add"]]
-           in assertEqual "each command" (map (const (Right (Just (Cli.FromSource Cli.TargetStdin Nothing)))) targetCommands) [targetOf <$> parsed (command ++ ["-"]) | command <- targetCommands]
+          let targetCommands = [["eval"], ["instantiate"], ["build"], ["bundle"], ["develop"], ["print-dev-env"], ["trust"], ["derivation", "show"], ["profile", "add"]]
+           in assertEqual "each command" (map (const (Right (Just (Cli.FromSource Cli.TargetStdin Nothing)))) targetCommands) [Cli.commandTarget <$> parsed (command ++ ["-"]) | command <- targetCommands]
                 `andThen` assertEqual "among flags" (Right (Cli.CmdInstantiate (Cli.FromSource Cli.TargetStdin (Just "a")) (Just "root"))) (parsed ["instantiate", "--add-root", "root", "-", "-A", "a"])
                 `andThen` assertEqual "eval's flags after it" (Right (Cli.CmdEval (Cli.FromSource Cli.TargetStdin Nothing))) (parsed ["eval", "-", "--strict"])
-                `andThen` assertEqual "a second target" (Left "build takes one PATH, <NAME>, - or --expr, not two") (parsed ["build", "-", "f.nix"])
+                `andThen` assertEqual "a second target" (Left "build takes one PATH, <NAME> or -, not two") (parsed ["build", "-", "f.nix"])
                 `andThen` assertEqual "a file named -" (Right (Cli.CmdEval (Cli.FromSource (Cli.TargetFile "./-") Nothing))) (parsed ["eval", "./-"]),
         runTest "a command's name after eval's target is an argument eval does not take, not a second command" $
-          assertEqual "eval" (Left "unknown argument: eval (run nova-nix --help for usage)") (parsed ["eval", "f.nix", "eval"])
-            `andThen` assertEqual "build with a target" (Left "unknown argument: build (run nova-nix --help for usage)") (parsed ["eval", "f.nix", "build", "g.nix"]),
+          assertEqual "eval" (Left "eval takes one PATH, <NAME> or -, not two") (parsed ["eval", "f.nix", "eval"])
+            `andThen` assertEqual "build with a target" (Left "eval takes one PATH, <NAME> or -, not two") (parsed ["eval", "f.nix", "build", "g.nix"]),
+        runTest "--file names the file whatever its name, and - standard input" $
+          assertEqual
+            "files"
+            [ Right (Just (Cli.FromSource (Cli.TargetFile "./a#b.nix") Nothing)),
+              Right (Just (Cli.FromSource (Cli.TargetFile "github:x") (Just "a.b"))),
+              Right (Just (Cli.FromSource Cli.TargetStdin Nothing)),
+              Right (Just (Cli.FromSource (Cli.TargetSearchPath "nixpkgs") Nothing))
+            ]
+            (map targetOf [["build", "--file", "./a#b.nix"], ["build", "-f", "github:x", "-A", "a.b"], ["develop", "-f", "-"], ["eval", "--file", "<nixpkgs>"]]),
+        runTest "beside --file or --expr the argument is an attribute path, as -A is" $
+          assertEqual
+            "attributes"
+            [ Right (Just (Cli.FromSource (Cli.TargetFile "f.nix") (Just "a.b"))),
+              Right (Just (Cli.FromSource (Cli.TargetFile "f.nix") (Just ".#a"))),
+              Right (Just (Cli.FromSource (Cli.TargetExpr "{ }") (Just "a"))),
+              Right (Just (Cli.FromSource (Cli.TargetExpr "{ }") (Just "a")))
+            ]
+            (map targetOf [["build", "a.b", "--file", "f.nix"], ["eval", "--file", "f.nix", ".#a"], ["eval", "--expr", "{ }", "a"], ["eval", "--expr", "{ }", "-A", "a"]])
+            `andThen` assertEqual "two" (Left "build accepts one attribute path") (parsed ["build", "--expr", "1", "a", "-A", "b"]),
+        runTest "--file goes with neither --expr nor --pure-eval, and one of it is taken" $
+          assertEqual "expr" (replicate 2 (Left "error: '--file' and '--expr' are exclusive")) (map parsed [["build", "--file", "f.nix", "--expr", "1"], ["eval", "--expr", "1", "-f", "f.nix"]])
+            `andThen` assertEqual "pure" (Left "error: '--file' is not compatible with '--pure-eval'") (parsed ["build", "--pure-eval", "--file", "f.nix"])
+            `andThen` assertEqual "impure" (Right (Just (Cli.FromSource (Cli.TargetFile "f.nix") Nothing))) (targetOf ["build", "--pure-eval", "--file", "f.nix", "--impure"])
+            `andThen` assertEqual "two" (Left "build takes one --file") (parsed ["build", "--file", "a", "--file", "b"]),
         runTest "instantiate takes none of the flags build and eval take for what they print" $
           assertEqual "--check" (Left "unknown instantiate flag: --check") (parsed ["instantiate", "--check", "--expr", "1"])
             `andThen` assertEqual "--no-out-link" (Left "unknown instantiate flag: --no-out-link") (parsed ["instantiate", "--no-out-link", "--expr", "1"])
@@ -5311,8 +5334,8 @@ cliShortfall flagName spelling values = case (flagName, values) of
   _ -> T.unpack spelling <> " requires a value"
 
 -- | What completes a command line once a flag is in it: the operands the
--- command needs, but an expression when the flag is @--expr@, which gives
--- one.
+-- command needs, but an expression when the flag gives one, as @--expr@ and
+-- @--file@ do.
 cliOperands :: Ref.CommandName -> Ref.FlagName -> [String]
 cliOperands name flagName = case name of
   Ref.EvalCommand -> expression
@@ -5350,7 +5373,7 @@ cliOperands name flagName = case name of
   Ref.SelfUninstallCommand -> ["--remove-store" | flagName == Ref.OwnerFlag]
   Ref.SelfInstallCommand -> ["--store-only" | flagName == Ref.OwnerFlag]
   where
-    expression = concat [["--expr", "1"] | flagName /= Ref.ExprFlag]
+    expression = concat [["--expr", "1"] | flagName `notElem` [Ref.ExprFlag, Ref.FileFlag]]
 
 -- | Whether a parsed command is the reference's command.
 cliSelects :: Ref.CommandName -> Cli.Command -> Bool
@@ -7180,11 +7203,11 @@ testResultPrinterCLI = do
     $ sequence
       [ printsThrough "CLI eval writes a string's bytes and a bare newline" ["eval", "--expr", "builtins.readFile \"" ++ fileString ++ "\""] ("\"" <> notUtf8 <> "\"\n"),
         -- The runtime takes no +RTS ... -RTS from the command line, so the
-        -- words reach the parser, which refuses them as eval refuses any
-        -- argument it does not take; the runtime reads GHCRTS instead.
+        -- words reach the parser, which reads the first as an attribute path
+        -- and refuses the flag after it; the runtime reads GHCRTS instead.
         runTestM "+RTS ... -RTS on the command line is the program's, not the runtime's" $ do
           (code, _, err) <- Proc.readCreateProcessWithExitCode ((Proc.proc exe ["eval", "--expr", "1", "+RTS", "-s", "-RTS"]) {Proc.env = Just isolated}) ""
-          pure (assertEqual "refused" (ExitFailure 1, ["unknown argument: +RTS (run nova-nix --help for usage)"]) (code, lines (filter (/= '\r') err))),
+          pure (assertEqual "refused" (ExitFailure 1, ["unknown eval flag: -s"]) (code, lines (filter (/= '\r') err))),
         printsCapped
           "CLI eval prints a derivation once and its output as repeated"
           ["eval", "--expr", T.unpack selfHoldingDerivation]

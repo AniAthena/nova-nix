@@ -356,7 +356,8 @@ import Nix.Eval
     resultAsString,
     resultAsXml,
   )
-import Nix.Eval.AutoCall (autoCallFunction)
+import Nix.Eval.AttrPath (selectAttrPath)
+import Nix.Eval.AutoCall (AutoArgs, autoCallFunction)
 import Nix.Eval.CRegion (Regions (..), regionFigures, renderRegionFigures)
 import Nix.Eval.CStats (CRoot (..), countSites, renderCensus, takeCensus, valueRoots)
 import Nix.Eval.GetDrvs
@@ -1007,13 +1008,13 @@ versionLine = T.unpack (releaseName version)
 -- evaluation that made nothing adds nothing, so it asks nothing of a store
 -- upstream Nix manages.
 evalCommand :: NixConfig -> CliOpts -> ValueOutput -> CommandStore -> OpeningScope -> FilePath -> ReadTarget -> IO ()
-evalCommand config opts valueOutput store openings dataDir (ReadSource source _) = do
+evalCommand config opts valueOutput store openings dataDir (ReadSource source attrPath) = do
   regions <- regionsWanted
   withEvalSessionStore config opts store openings $ \session -> withSource config opts (commandStoreDir store) session dataDir regions source $ \st autoArgs parsed -> do
     let call
           | Map.null autoArgs = pure
           | otherwise = autoCallFunction autoArgs
-    (env, result, output) <- evalOrExit st (evalRooted opts valueOutput (evalBaseEnv st) call parsed)
+    (env, result, output) <- evalOrExit st (evalRooted opts valueOutput (evalBaseEnv st) (attributeAt autoArgs attrPath >=> call) parsed)
     let finished write = addMade session st >> write >> writeCensus env result >> writeRegionCensus
     case output of
       PrintedValue val -> finished (printResult val)
@@ -1037,6 +1038,13 @@ withEvalSessionStore :: NixConfig -> CliOpts -> CommandStore -> OpeningScope -> 
 withEvalSessionStore config opts store openings action
   | optReadWriteMode opts = withReadWriteSession config opts store openings action
   | otherwise = withReadOnlySession config opts store openings action
+
+-- | What is at an attribute path in a value, the value itself with no path,
+-- each function on the way called with the command line's arguments.
+attributeAt :: AutoArgs -> Maybe T.Text -> NixValue -> EvalIO NixValue
+attributeAt autoArgs attrPath value = case attrPath of
+  Nothing -> pure value
+  Just path -> selectAttrPath (autoCallFunction autoArgs) path value >>= either throwEvalError pure
 
 -- | Evaluate the source in the root environment, pass the value through
 -- @call@, and give the result, with that environment, which
@@ -1127,10 +1135,10 @@ writeRegionCensus = do
 -- (@main_nix_instantiate@ in nix-instantiate.cc): what an import from
 -- derivation names is added and built.
 evalAterm :: NixConfig -> CliOpts -> CommandStore -> OpeningScope -> FilePath -> ReadTarget -> IO ()
-evalAterm config opts store openings dataDir (ReadSource source _) =
+evalAterm config opts store openings dataDir (ReadSource source attrPath) =
   withCommandStore store config opts (buildConfigFor config opts openings) $ \ops -> withSource config opts (commandStoreDir store) (ReadWriteSession ops) dataDir RegionsCollect source $ \st autoArgs parsed -> do
     val <- evalOrExit st $ do
-      val <- evalParsed (pure (evalBaseEnv st)) parsed >>= autoCallFunction autoArgs
+      val <- evalParsed (pure (evalBaseEnv st)) parsed >>= attributeAt autoArgs attrPath >>= autoCallFunction autoArgs
       val <$ forceDerivationAttrs val
     drvSP <- derivationPath val
     aterm <- derivationAterm st drvSP

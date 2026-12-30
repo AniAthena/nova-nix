@@ -21,6 +21,7 @@ module Nix.Cli.Args
     fileSource,
     PurityFlag (..),
     evaluatesPurelyByDefault,
+    commandTarget,
     AutoArg (..),
     OutLink (..),
     outLinkFor,
@@ -423,6 +424,7 @@ builtByDefault = TargetFile "."
 -- nova-nix does not read, so each still asks for a target.
 defaultSource :: TargetCommand -> Maybe Source
 defaultSource kind = case kind of
+  EvaluatesTarget -> Just instantiatedByDefault
   BuildsTarget -> Just builtByDefault
   BundlesTarget -> Just builtByDefault
   TrustsTarget -> Just builtByDefault
@@ -431,6 +433,25 @@ defaultSource kind = case kind of
   PrintsDevEnv -> Nothing
   ShowsDerivation -> Nothing
   AddsToProfile -> Nothing
+
+-- | A source that a flag gives.
+data FlaggedSource
+  = -- | @--file@'s.
+    FileFlag !Source
+  | -- | @--expr@'s.
+    ExprFlag !Source
+
+flaggedSource :: FlaggedSource -> Source
+flaggedSource = \case
+  FileFlag source -> source
+  ExprFlag source -> source
+
+-- | The source an argument or @--file@ names: standard input for @-@, and
+-- otherwise what 'fileSource' says.
+argumentSource :: String -> Source
+argumentSource = \case
+  "-" -> TargetStdin
+  path -> fileSource path
 
 -- | The source a file argument names: a search path lookup when it is
 -- longer than two characters and written in angle brackets, as upstream's
@@ -465,6 +486,20 @@ purityFlag flag = lookup flag [("--pure-eval", FlaggedPure), ("--impure", Flagge
 evaluatesPurelyByDefault :: Command -> Bool
 evaluatesPurelyByDefault (CmdDerivationShow (FromSource (TargetExpr _) _) _ _) = True
 evaluatesPurelyByDefault _ = False
+
+-- | What a command evaluates, for one that evaluates a target.
+commandTarget :: Command -> Maybe Target
+commandTarget = \case
+  CmdEval target -> Just target
+  CmdInstantiate target _ -> Just target
+  CmdBuild target _ _ -> Just target
+  CmdBundle target _ -> Just target
+  CmdDevelop target _ -> Just target
+  CmdPrintDevEnv target _ _ -> Just target
+  CmdTrust target _ _ -> Just target
+  CmdDerivationShow target _ _ -> Just target
+  CmdProfileAdd target _ _ -> Just target
+  _ -> Nothing
 
 -- | A value the function a target evaluates to is called with, the
 -- argument as 'System.Environment.getArgs' gave it, whose bytes the
@@ -662,9 +697,11 @@ data ShownDerivations
     DerivationClosure
   deriving (Eq, Show)
 
--- | A command that evaluates one target to a derivation.
+-- | A command that evaluates one target.
 data TargetCommand
-  = -- | @build@, which builds it.
+  = -- | @eval@, which prints its value.
+    EvaluatesTarget
+  | -- | @build@, which builds it.
     BuildsTarget
   | -- | @bundle@, which builds it and makes a folder of it that runs
     -- without a store.
@@ -686,6 +723,7 @@ data TargetCommand
 -- | The words that select a target command.
 targetWord :: TargetCommand -> String
 targetWord kind = case kind of
+  EvaluatesTarget -> "eval"
   BuildsTarget -> "build"
   BundlesTarget -> "bundle"
   InstantiatesTarget -> "instantiate"
@@ -702,6 +740,7 @@ targetWord kind = case kind of
 -- serve, so they take none.
 buildsTarget :: TargetCommand -> Bool
 buildsTarget kind = case kind of
+  EvaluatesTarget -> True
   BuildsTarget -> True
   BundlesTarget -> True
   InstantiatesTarget -> True
@@ -717,6 +756,7 @@ buildsTarget kind = case kind of
 -- evaluates read-write, and an import from derivation there can run one.
 runsBuilders :: TargetCommand -> Bool
 runsBuilders kind = case kind of
+  EvaluatesTarget -> True
   BuildsTarget -> True
   BundlesTarget -> True
   InstantiatesTarget -> True
@@ -733,6 +773,7 @@ printsJson kind = case kind of
   PrintsDevEnv -> True
   TrustsTarget -> True
   ShowsDerivation -> True
+  EvaluatesTarget -> False
   BuildsTarget -> False
   BundlesTarget -> False
   InstantiatesTarget -> False
@@ -741,7 +782,10 @@ printsJson kind = case kind of
 
 -- | Arguments to a target command, while the target is still unknown.
 data BuildArgs = BuildArgs
-  { baSource :: !(Maybe Source),
+  { -- | The source that @--file@ or @--expr@ gives.
+    baSource :: !(Maybe FlaggedSource),
+    -- | The argument, as the command line spells it.
+    baArgument :: !(Maybe String),
     baAttrPath :: !(Maybe String),
     -- | Where @build@ links its output.  Only @build@ takes a flag that
     -- sets it.
@@ -780,6 +824,7 @@ data BuildArgs = BuildArgs
 -- | A target command, given its target and its other arguments.
 targetCommand :: TargetCommand -> Target -> BuildArgs -> Command
 targetCommand kind target args = case kind of
+  EvaluatesTarget -> CmdEval target
   BuildsTarget -> CmdBuild target (baOutLink args) (baChanges args)
   BundlesTarget -> CmdBundle target (baBundleFolder args)
   InstantiatesTarget -> CmdInstantiate target (baAddRoot args)
@@ -791,7 +836,7 @@ targetCommand kind target args = case kind of
 
 -- | Target command arguments before any flag is parsed.
 emptyBuildArgs :: BuildArgs
-emptyBuildArgs = BuildArgs Nothing Nothing defaultOutLink MakeChanges Nothing Nothing DefaultProfile Nothing emptyDevelopArgs DevEnvScript TrustLines TargetDerivation IndentedOnTerminal
+emptyBuildArgs = BuildArgs Nothing Nothing Nothing defaultOutLink MakeChanges Nothing Nothing DefaultProfile Nothing emptyDevelopArgs DevEnvScript TrustLines TargetDerivation IndentedOnTerminal
 
 -- | Arguments to the push command.
 data PushArgs = PushArgs
@@ -888,12 +933,6 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
       go (opts {optStrict = True}) rest
     go opts ("--aterm" : rest) =
       go (opts {optOutput = OutputAterm}) rest
-    -- The output flags are eval's: read here only once the line has named
-    -- it, so that one can follow the target, as --strict can.
-    go opts (flag : rest)
-      | CmdEval _ <- optCommand opts,
-        Just setOutput <- outputFlag flag =
-          go (setOutput opts) rest
     go opts ("--store" : dir : rest) =
       go (opts {optStore = Just dir}) rest
     go opts ("--substituter" : url : rest) =
@@ -922,12 +961,8 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
       | Just mode <- sandboxFlag flag = go (opts {optSandbox = Just mode}) rest
     go opts (flag : rest)
       | Just substitutes <- substituteFlag flag = go (opts {optSubstitute = Just substitutes}) rest
-    -- A command word is one only before a command is chosen: after eval's
-    -- target it is an argument like any other, which eval does not take.
     go opts (word : rest)
-      | CmdUsage <- optCommand opts,
-        Just start <- lookup word commands =
-          start opts rest
+      | Just start <- lookup word commands = start opts rest
     go _ [flag]
       | flag `elem` valueFlags = Left (flag ++ " requires a value")
     go _ (flag : _)
@@ -937,7 +972,7 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
     matchesAny name = any (sameVariable matching name)
     -- Each command by the word that names it.
     commands =
-      [ ("eval", goEval),
+      [ ("eval", \opts -> goTarget EvaluatesTarget opts emptyBuildArgs),
         ("instantiate", \opts -> goTarget InstantiatesTarget opts emptyBuildArgs),
         ("build", \opts -> goTarget BuildsTarget opts emptyBuildArgs),
         ("bundle", \opts -> goTarget BundlesTarget opts emptyBuildArgs),
@@ -954,63 +989,7 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
         ("pc", goPc),
         ("self", goSelf)
       ]
-    -- Sub-parser for eval: handles --strict and --expr interleaved with the file arg.
-    goEval opts [] = Right (evaluating instantiatedByDefault opts)
-    goEval opts (flag : _) | Just answer <- answered flag = Right opts {optCommand = answer}
-    goEval opts ("--strict" : rest) = goEval (opts {optStrict = True}) rest
-    goEval opts ("--aterm" : rest) = goEval (opts {optOutput = OutputAterm}) rest
-    goEval opts (flag : rest)
-      | Just setOutput <- outputFlag flag = goEval (setOutput opts) rest
-    goEval opts args
-      | Just (apply, rest) <- lookupPathFlag args = goEval (apply opts) rest
-    goEval opts (flag : features : rest)
-      | flag == extraFeaturesFlag = goEval (withFeatures features opts) rest
-    goEval opts (flag : name : value : rest)
-      | Just arg <- autoArg flag value = goEval (withAutoArg name arg opts) rest
-    -- Accepted here as well as at the top level, like build and push:
-    -- eval-side reads follow the selected store, so the flag means as
-    -- much after the subcommand as before it.
-    goEval opts ("--store" : dir : rest) =
-      goEval (opts {optStore = Just dir}) rest
-    goEval opts ("--restrict-eval" : rest) =
-      goEval (opts {optRestrictEval = True}) rest
-    goEval opts (flag : rest)
-      | Just purity <- purityFlag flag = goEval (opts {optPurity = purity}) rest
-    goEval opts ("--trace-verbose" : rest) =
-      goEval (opts {optTraceVerbose = True}) rest
-    goEval opts ("--no-allow-import-from-derivation" : rest) =
-      goEval (opts {optNoAllowImportFromDerivation = True}) rest
-    goEval opts ("--fallback" : rest) =
-      goEval (opts {optFallback = True}) rest
-    goEval opts (flag : rest)
-      | flag `elem` keepFailedFlags = goEval (opts {optKeepFailed = True}) rest
-    goEval opts (flag : value : rest)
-      | Just seconds <- secondsFlag flag value = seconds opts >>= (`goEval` rest)
-    goEval opts ("--read-write-mode" : rest) =
-      goEval (opts {optReadWriteMode = True}) rest
-    goEval opts ("--substituter" : url : rest) =
-      goEval (opts {optSubstituter = Just url}) rest
-    goEval opts ("--trusted-key" : key : rest) =
-      goEval (opts {optTrustedKey = Just key}) rest
-    goEval opts ("--exec-wrapper" : spec : rest) =
-      goEval (opts {optExecWrappers = optExecWrappers opts ++ [spec]}) rest
-    goEval opts (flag : rest)
-      | Just mode <- sandboxFlag flag = goEval (opts {optSandbox = Just mode}) rest
-    goEval opts (flag : rest)
-      | Just substitutes <- substituteFlag flag = goEval (opts {optSubstitute = Just substitutes}) rest
-    goEval opts ("--expr" : expr : rest) =
-      go (evaluating (TargetExpr expr) opts) rest
-    goEval opts ("-" : rest) =
-      go (evaluating TargetStdin opts) rest
-    goEval _ [flag]
-      | flag `elem` valueFlags = Left (flag ++ " requires a value")
-    goEval _ (flag : _)
-      | flag `elem` autoArgFlags = Left (flag ++ autoArgShortfall)
-    goEval _ (arg@('-' : _) : _) = Left ("unknown eval flag: " ++ arg)
-    goEval opts (path : rest) =
-      go (evaluating (fileSource path) opts) rest
-    evaluating source opts = opts {optCommand = CmdEval (FromSource source Nothing)}
-    -- Sub-parser for the target commands (build, bundle, develop,
+    -- Sub-parser for the target commands (eval, build, bundle, develop,
     -- print-dev-env, trust, derivation show and profile add): the target,
     -- -A, and the shared flags in any order, and each command's own flags.
     -- The shared flags are handled here rather than deferred back to 'go' so
@@ -1048,6 +1027,14 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
       | runsBuilders kind,
         Just seconds <- secondsFlag flag value =
           seconds opts >>= \given -> goTarget kind given targetArgs rest
+    goTarget EvaluatesTarget opts targetArgs ("--strict" : rest) =
+      goTarget EvaluatesTarget (opts {optStrict = True}) targetArgs rest
+    goTarget EvaluatesTarget opts targetArgs ("--aterm" : rest) =
+      goTarget EvaluatesTarget (opts {optOutput = OutputAterm}) targetArgs rest
+    goTarget EvaluatesTarget opts targetArgs ("--read-write-mode" : rest) =
+      goTarget EvaluatesTarget (opts {optReadWriteMode = True}) targetArgs rest
+    goTarget EvaluatesTarget opts targetArgs (flag : rest)
+      | Just setOutput <- outputFlag flag = goTarget EvaluatesTarget (setOutput opts) targetArgs rest
     goTarget BuildsTarget opts targetArgs ("--check" : rest) =
       goTarget BuildsTarget (opts {optCheck = True}) targetArgs rest
     goTarget BuildsTarget opts targetArgs ("--dry-run" : rest) =
@@ -1057,12 +1044,14 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
     goTarget kind opts targetArgs (flag : rest)
       | Just substitutes <- substituteFlag flag = goTarget kind (opts {optSubstitute = Just substitutes}) targetArgs rest
     goTarget kind opts targetArgs ("--expr" : expr : rest) =
-      withSource kind opts targetArgs (TargetExpr expr) rest
+      withSource kind opts targetArgs (ExprFlag (TargetExpr expr)) rest
+    goTarget kind opts targetArgs (flag : path : rest)
+      | flag `elem` fileFlags = withSource kind opts targetArgs (FileFlag (argumentSource path)) rest
     goTarget kind opts targetArgs ("-" : rest) =
-      withSource kind opts targetArgs TargetStdin rest
+      withArgument kind opts targetArgs "-" rest
     goTarget kind opts targetArgs (flag : path : rest)
       | flag `elem` attrFlags = case baAttrPath targetArgs of
-          Just _ -> Left (targetWord kind ++ " accepts one attribute path")
+          Just _ -> Left (oneAttributePath kind)
           Nothing -> goTarget kind opts (targetArgs {baAttrPath = Just path}) rest
     -- Each link flag replaces what the flags before it said, so the
     -- later one wins, as nix-build assigns its outLink as it reads each
@@ -1136,16 +1125,30 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
     goTarget _ _ _ (flag : _)
       | flag `elem` autoArgFlags = Left (flag ++ autoArgShortfall)
     goTarget kind _ _ (arg@('-' : _) : _) = Left ("unknown " ++ targetWord kind ++ " flag: " ++ arg)
-    goTarget kind opts targetArgs (path : rest) =
-      withSource kind opts targetArgs (fileSource path) rest
+    goTarget kind opts targetArgs (argument : rest) =
+      withArgument kind opts targetArgs argument rest
     -- A target command evaluates one expression, so a second target is a
     -- mistake worth naming rather than a silent last-one-wins.
-    withSource kind opts targetArgs source rest = case baSource targetArgs of
-      Just _ -> Left (targetWord kind ++ " takes one PATH, <NAME>, - or --expr, not two")
-      Nothing -> goTarget kind opts (targetArgs {baSource = Just source}) rest
-    finishTarget kind opts targetArgs = case baSource targetArgs <|> defaultSource kind of
-      Nothing -> Left (targetWord kind ++ " requires a PATH, <NAME>, - or --expr EXPR")
-      Just source -> Right opts {optCommand = targetCommand kind (FromSource source (baAttrPath targetArgs)) targetArgs}
+    withArgument kind opts targetArgs argument rest = case baArgument targetArgs of
+      Just _ -> Left (targetWord kind ++ " takes one PATH, <NAME> or -, not two")
+      Nothing -> goTarget kind opts (targetArgs {baArgument = Just argument}) rest
+    withSource kind opts targetArgs flagged rest = case (baSource targetArgs, flagged) of
+      (Nothing, _) -> goTarget kind opts (targetArgs {baSource = Just flagged}) rest
+      (Just (FileFlag _), FileFlag _) -> Left (targetWord kind ++ " takes one --file")
+      (Just (ExprFlag _), ExprFlag _) -> Left (targetWord kind ++ " takes one --expr")
+      _ -> Left "error: '--file' and '--expr' are exclusive"
+    -- Beside a flag that gives the source, the argument is an attribute path
+    -- in it, as upstream's nix commands read one.
+    finishTarget kind opts targetArgs = case (baSource targetArgs, baArgument targetArgs, baAttrPath targetArgs) of
+      (Just (FileFlag _), _, _) | optPurity opts == FlaggedPure -> Left "error: '--file' is not compatible with '--pure-eval'"
+      (Just _, Just _, Just _) -> Left (oneAttributePath kind)
+      (Just flagged, argument, attrPath) -> finished (flaggedSource flagged) (argument <|> attrPath)
+      (Nothing, argument, attrPath) -> case argumentSource <$> argument <|> defaultSource kind of
+        Nothing -> Left (targetWord kind ++ " requires a PATH, <NAME>, - or --expr EXPR")
+        Just source -> finished source attrPath
+      where
+        finished source attrPath = Right opts {optCommand = targetCommand kind (FromSource source attrPath) targetArgs}
+    oneAttributePath kind = targetWord kind ++ " accepts one attribute path"
     -- Sub-parser for the commands under derivation.
     goDerivation _ [] = Left "derivation: expected a subcommand (show)"
     goDerivation opts (flag : _) | Just answer <- answered flag = Right opts {optCommand = answer}
@@ -1567,6 +1570,7 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
     valueFlags =
       [extraFeaturesFlag, "-I", "--include", "--nix-path", "--extra-nix-path", "--store", "--substituter", "--trusted-key", "--exec-wrapper", "--expr", "--add-root", "--cache", "--key-file", "--secret-key-file", "--compression", "--profile", "--priority", "--regex", "--to", "--older-than", "--key-name", "--socket-path", "--build-accounts", "--fixed-output-accounts", "--timeout", "--max-silent-time", "--mode", "--hash-algo"]
         ++ attrFlags
+        ++ fileFlags
         ++ outLinkFlags
         ++ outFolderFlags
         ++ nameFlags
@@ -1574,6 +1578,8 @@ parseArgsMatching matching = go (CliOpts [] [] Map.empty False (OutputValue AsPr
     defineFlags = ["-D", "--define"]
     -- Attribute selection, under both of upstream's spellings.
     attrFlags = ["-A", "--attr"]
+    -- The file of a target, under both of upstream's spellings.
+    fileFlags = ["-f", "--file"]
     -- The name store add gives a path, under both of upstream's
     -- spellings.
     nameFlags = ["-n", "--name"]

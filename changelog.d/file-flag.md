@@ -1,0 +1,1 @@
+- **`--file FILE`, or `-f`, names the file a command evaluates, whatever its name could be read as,** such as `--file ./-`. Beside it or `--expr` the argument is an attribute path, as it is to upstream's `nix` commands, so `build --file default.nix hello` builds `hello`. `eval` takes `-A` too.

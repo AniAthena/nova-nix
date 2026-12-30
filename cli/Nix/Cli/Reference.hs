@@ -1012,6 +1012,7 @@ addedPathRules = "The algorithm is one of `md5`, `sha1`, `sha256` and `sha512`, 
 -- @--help@ groups them by the commands they apply to.
 data FlagName
   = ExprFlag
+  | FileFlag
   | AttrFlag
   | OutLinkFlag
   | NoOutLinkFlag
@@ -1153,9 +1154,11 @@ globalFlags = filter ((== GlobalFlag) . flagScope . flag) flagNames
 flag :: FlagName -> FlagEntry
 flag name = case name of
   ExprFlag ->
-    long "expr" (Just "EXPR") "Evaluate `EXPR` in place of a file; a relative path in it resolves against the working directory" evaluating
+    long "expr" (Just "EXPR") "Evaluate `EXPR` in place of a file; a relative path in it resolves against the working directory. An argument beside it is an attribute path, as `-A` gives one" evaluating
+  FileFlag ->
+    short 'f' "file" (Just "FILE") "Evaluate `FILE`, whatever its name could be read as: a file, a directory for its `default.nix`, a `<NAME>`, or `-` for standard input. An argument beside it is an attribute path, as `-A` gives one; refused beside `--expr` and `--pure-eval`" evaluating
   AttrFlag ->
-    short 'A' "attr" (Just "ATTRPATH") "Select a dotted attribute path (`a.b.c`)" selecting
+    short 'A' "attr" (Just "ATTRPATH") "Select a dotted attribute path (`a.b.c`)" evaluating
   OutLinkFlag ->
     short 'o' "out-link" (Just "PATH") "Link the output from `PATH` in place of `./result`" buildOnly
   NoOutLinkFlag ->
@@ -1348,7 +1351,6 @@ flag name = case name of
     prettyCommands = CommandFlag (PrintDevEnvCommand :| [TrustCommand, DerivationShowCommand, ProfileListCommand])
     -- The commands that select an attribute of what they evaluate, and
     -- those that evaluate.
-    selecting = CommandFlag (InstantiateCommand :| [BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, ProfileAddCommand])
     evaluating = CommandFlag (EvalCommand :| [InstantiateCommand, BuildCommand, BundleCommand, DevelopCommand, PrintDevEnvCommand, TrustCommand, DerivationShowCommand, ProfileAddCommand])
     -- The commands whose builds keep-failed can keep: trust builds only
     -- with builtins, which keep nothing.
