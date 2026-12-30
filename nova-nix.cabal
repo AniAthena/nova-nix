@@ -229,11 +229,13 @@ library
     Nix.Flake.Lock
     Nix.Flake.Lock.Plan
     Nix.Flake.Lock.Walk
+    Nix.Flake.Lock.Write
     Nix.Flake.Look
     Nix.Flake.Open
     Nix.Flake.Ref
     Nix.Flake.Registry
     Nix.Flake.Settings
+    Nix.Flake.WorkTree
     Nix.Host
     Nix.WindowsName
     Nix.HostPath
