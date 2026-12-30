@@ -25,6 +25,8 @@ module Nix.Eval.IO
     failureRaised,
     refusingImports,
     foldHostProgram,
+    wrapIO,
+    sessionStoreDirectory,
 
     -- * What a session fetched
     SessionFetches,
@@ -3228,6 +3230,10 @@ evalFilePath sp = do
     refusedStore err
       | isUserError err = Just (T.pack (ioeGetErrorString err))
       | otherwise = Nothing
+
+-- | The directory of the store this evaluation was given.
+sessionStoreDirectory :: EvalIO SP.StoreDir
+sessionStoreDirectory = EvalIO (asks esStoreDir)
 
 -- | Resolve path-value text to a filesystem location against the store
 -- this evaluation was given.  The read counterpart of 'evalFilePath':
