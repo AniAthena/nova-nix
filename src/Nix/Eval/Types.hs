@@ -140,6 +140,7 @@ module Nix.Eval.Types
     evalFails,
     warnMessage,
     warnMessageBytes,
+    ShownFile (..),
     PathExistence (..),
     ProgramRun (..),
     InputStream (..),
@@ -1467,6 +1468,13 @@ runProgram run = do
 warnMessageBytes :: (MonadEval m) => ByteString -> m ()
 warnMessageBytes = logMessageAt LevelWarn . ("warning: " <>)
 
+-- | A file, and what messages call it.
+data ShownFile = ShownFile
+  { sfPath :: !Text,
+    sfShown :: !Text
+  }
+  deriving (Eq, Show)
+
 -- | What @builtins.pathExists@ asks of a path, decided from the
 -- argument's spelling as upstream's @prim_pathExists@ decides it
 -- (primops.cc at 2.24.9).
@@ -1697,6 +1705,22 @@ class (MonadCData m) => MonadEval m where
 
   importFile :: Text -> m NixValue
 
+  -- | The set a source file writes out.  It is what 'importFile' gives for
+  -- the file's path, but a file that has not been evaluated is refused, and
+  -- not evaluated, when it is anything but a set written out.
+  importWrittenSet :: ShownFile -> m AttrSet
+
+  -- | Run a step of an evaluation that only looks at the source tree at the
+  -- path given, for what a file of it may compute by being looked at.  The
+  -- step can read the tree, what it fetches by a hash or a revision, and what
+  -- it copies to the store itself.  Nothing is fetched otherwise and nothing
+  -- is built.  @builtins.currentSystem@ and @builtins.currentTime@ have the
+  -- values they have in the session.
+  --
+  -- What the step imports is forgotten when it ends, so that a file that is
+  -- imported again is evaluated under the session's policy.
+  readingTree :: Text -> m a -> m a
+
   -- | The link at a path of a source tree, as a path value, where no
   -- directory on the way is a link ('Nix.Eval.TreePath.readTreeTarget').
   -- Where nothing is, there is no link.
@@ -1906,10 +1930,18 @@ class (MonadCData m) => MonadEval m where
   -- input for an evaluation.
   inputTree :: Input -> m FetchedInput
 
+  -- | Whether 'inputTree' gave the store path as an input's tree in this
+  -- evaluation.
+  isInputTree :: StorePath -> m Bool
+
   -- | The flake a reference names once the flake registries that may be
   -- used have been consulted ('Nix.Flake.Registry.lookupInRegistries'), and
   -- a refusal where the reference is a flake ID that none of them maps.
   registryFlake :: RegistryUse -> FlakeRef -> m FlakeRef
+
+  -- | @builtins.getFlake@: the value of the flake that its argument, forced,
+  -- names ('Nix.Flake.Get.getFlake').
+  flakeValue :: NixValue -> m NixValue
 
   -- | A URL's body, whole: a @file:@ URL's file as curl reads it under
   -- upstream's fetchers ('Nix.Fetch.FileUrl.fileUrlRead'), any other URL through the transfer
@@ -2224,6 +2256,8 @@ instance MonadEval PureEval where
   listDirectory _ = throwEvalError "builtins.path: a filtered copy is not available in pure evaluation"
   readDirEntries _ = throwEvalError "builtins.readDir: not available in pure evaluation"
   importFile _ = throwEvalError "import: not available in pure evaluation"
+  importWrittenSet _ = throwEvalError "import: not available in pure evaluation"
+  readingTree _ = id
   treeLinkAt _ = pure NoLink
   getEnvVar _ = pure ""
   getCurrentTime = pure 0
@@ -2256,7 +2290,9 @@ instance MonadEval PureEval where
   addSourceNar _ _ _ _ = throwEvalError "builtins.path: not available in pure evaluation"
   addFixedOutputFile _ _ _ = throwEvalError "builtins.fetchurl: not available in pure evaluation"
   inputTree _ = throwEvalError "fetching an input: not available in pure evaluation"
+  isInputTree _ = pure False
   registryFlake _ _ = throwEvalError "flake registries: not available in pure evaluation"
+  flakeValue _ = throwEvalError "builtins.getFlake: not available in pure evaluation"
   fetchUrlBytes _ = throwEvalError "builtins.fetchurl: not available in pure evaluation"
   fetchArchiveToStore _ _ _ = throwEvalError "builtins.fetchTarball: not available in pure evaluation"
   fetchFileToStore _ _ _ = throwEvalError "builtins.fetchurl: not available in pure evaluation"
