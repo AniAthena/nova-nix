@@ -589,7 +589,8 @@ module Nix.Store.Access
     letServiceReadLink,
 
     -- * The list of a file that is replaced
-    copyFileList,
+    withOwnerOnlyDescriptor,
+    keptList,
 
     -- * The Windows access control list
     Sid,
@@ -669,16 +670,15 @@ import Control.Monad.Except (ExceptT (..), runExceptT, throwError, withExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Data.Either (fromRight)
 import Data.Foldable (for_, traverse_)
-import qualified Data.ByteString.Unsafe as BSU
 import Data.List (isSuffixOf, nubBy, partition)
 import Data.List.NonEmpty (NonEmpty (..))
 import Data.Maybe (catMaybes)
 import Data.Void (absurd)
 import Foreign.C.String (CString, CWString, peekCString, peekCWString, peekCWStringLen, withCWString)
 import Foreign.C.Types (CInt (..), CULong (..))
-import Foreign.Marshal.Alloc (alloca, allocaBytesAligned)
+import Foreign.Marshal.Alloc (alloca)
 import Foreign.Marshal.Array (allocaArray)
-import Foreign.Marshal.Utils (copyBytes, maybePeek)
+import Foreign.Marshal.Utils (maybePeek)
 import Foreign.Ptr (castPtr)
 import Foreign.Storable (peek)
 import Nix.Store.Node
@@ -713,6 +713,7 @@ import Nix.Store.Node
     nodeLinkTarget,
     nodeSecurity,
     nodeVolume,
+    restoreNodeSecurity,
     setNodeSecurity,
     setNodeTreeDacl,
     tryNodeAtAs,
@@ -913,6 +914,16 @@ withValidPathDescriptors use = do
         ValidLeaf -> leaf
 #else
 withValidPathDescriptors use = use (const Ptr.nullPtr)
+#endif
+
+-- | Run an action given the security descriptor of a file that is open to
+-- its owner and to nobody else, and takes no entry from its folder.  POSIX
+-- has no descriptors: the action is given a null one.
+withOwnerOnlyDescriptor :: (Ptr () -> IO a) -> IO a
+#if defined(mingw32_HOST_OS)
+withOwnerOnlyDescriptor = withSddlDescriptor (protectedDacl <> grantSddl (Grant ItselfAlone fileAllAccess ownerRightsSid))
+#else
+withOwnerOnlyDescriptor use = use Ptr.nullPtr
 #endif
 
 -- | 'slotOutputDistrust' for the accounts of this machine's store, which
@@ -5398,12 +5409,6 @@ folderNeighbours folder handle = do
       owner <- withChildNodeRead handle child (\node -> (\bytes -> parseSecurityDescriptor bytes >>= dsOwner) <$> nodeSecurity entry node)
       pure (entry, fromRight Nothing owner)
 
--- | The size to which a copy of a saved security descriptor is aligned: a
--- descriptor's access control list is read as 16-bit words and its
--- identifiers as 32-bit ones, so 8 is aligned for either.
-descriptorAlignment :: Int
-descriptorAlignment = 8
-
 createSystemConfigFolder path = do
   createDirectorySddl path systemConfigFolderSddl
   withNodeAt path $ \handle -> do
@@ -5413,9 +5418,6 @@ createSystemConfigFolder path = do
       Just seen
         | dsOwner (cfSecurity seen) /= Just administratorsSid -> ioError (userError (path <> " is not the folder that was just made, since another account owns it; it is left as it is"))
         | otherwise -> pure ()
-
-foreign import ccall safe "nn_winfs.h nn_node_restore_security"
-  c_nn_node_restore_security :: HANDLE -> Ptr () -> CULong -> Ptr CString -> IO ErrCode
 
 protectConfigFolder path = withNodeAt path $ \handle -> do
   found <- foundThrough (ConfigFolder path) handle
@@ -5430,22 +5432,11 @@ protectConfigFolder path = withNodeAt path $ \handle -> do
 
 restoreConfigFolder path (SavedSecurity saved)
   | BS.null saved = pure ()
-  | otherwise = withNodeAt path $ \handle@(Node raw) -> do
+  | otherwise = withNodeAt path $ \handle -> do
       now <- parseSecurityDescriptor <$> nodeSecurity path handle
       if now == Just systemConfigFolderSecurity
-        then putBackSecurity path raw saved
+        then restoreNodeSecurity path handle saved
         else ioError (userError (path <> " no longer has the owner and access list the install gave it, so its old ones are not put back"))
-
--- | Put the owner and DACL of a descriptor 'nodeSecurity' read back on the
--- node whose handle is given, flags included, or the DACL alone where the
--- descriptor names no owner.  The call waits for another process that holds
--- an oplock on the node as long as 'setNodeSecurity' does.
-putBackSecurity :: FilePath -> HANDLE -> ByteString -> IO ()
-putBackSecurity path raw saved = BSU.unsafeUseAsCStringLen saved $ \(source, size) -> case toIntegralSized size of
-  Nothing -> ioError (userError (path <> " has a saved owner and access list too long to put back"))
-  Just wanted -> allocaBytesAligned size descriptorAlignment $ \copy -> do
-    copyBytes copy (castPtr source) size
-    nodeCall path "nn_node_restore_security" (c_nn_node_restore_security raw copy wanted)
 
 foreign import ccall unsafe "nn_winfs.h nn_node_clear_label"
   c_nn_node_clear_label :: HANDLE -> Ptr CString -> IO ErrCode
@@ -5464,8 +5455,8 @@ resetStoreDirectory dir builders = withNodeAt dir $ \handle -> do
 
 restoreStoreDirectory dir builders (SavedStore (SavedSecurity saved) labelled)
   | BS.null saved = pure ()
-  | otherwise = whereGiven dir builders "its old ones are not put back" $ \(Node raw) -> do
-      putBackSecurity dir raw saved
+  | otherwise = whereGiven dir builders "its old ones are not put back" $ \handle@(Node raw) -> do
+      restoreNodeSecurity dir handle saved
       unless labelled (nodeCall dir "nn_node_clear_label" (c_nn_node_clear_label raw))
 
 handBackStoreDirectory dir builders = whereGiven dir builders "it is not handed back" $ \handle@(Node raw) -> do
@@ -5519,13 +5510,13 @@ listingOnDirectory way pass dir = do
 -- what is read through the handle is what is written, with the flags of the
 -- list and every other entry of it as they were.
 editNodeList :: (ByteString -> Either String ListingEdit) -> ListingPass -> FilePath -> Node -> IO (Either String Bool)
-editNodeList edit pass path handle@(Node raw) = do
+editNodeList edit pass path handle = do
   descriptor <- nodeSecurity path handle
   case edit descriptor of
     Left reason -> pure (Left (path <> " " <> reason))
     Right ListingKept -> pure (Right False)
     Right (ListingWritten written) -> do
-      when (pass == ListingApply) (putBackSecurity path raw written)
+      when (pass == ListingApply) (restoreNodeSecurity path handle written)
       pure (Right True)
 
 letServiceReadLink link = either unread void <$> try (tryNodeAtAs (accessReadAttributes .|. accessReadControl .|. writeDac) link through >>= either (failNode link) pure)
@@ -5540,13 +5531,6 @@ letServiceReadLink link = either unread void <$> try (tryNodeAtAs (accessReadAtt
         _
           | isLink -> editNodeList addLinkReading ListingApply link handle
           | otherwise -> pure (Left (link <> " is not a link"))
-
-copyFileList from to = do
-  descriptor <- withNodeAtAs (accessReadAttributes .|. accessReadControl) from (nodeSecurity from)
-  case editDacl Just descriptor of
-    Right (ListingWritten list) -> withNodeAtAs (accessReadAttributes .|. writeDac) to (\(Node raw) -> putBackSecurity to raw list)
-    -- A file with no list is one that every account may change.
-    _ -> pure ()
 
 -- | Run an action on the store's directory, open without following a link,
 -- where it still has the owner and access list 'resetStoreDirectory' gave
@@ -5593,8 +5577,6 @@ containerListingChanges _ _ = pure (Right [])
 changeContainerListing _ _ = pure (Right ())
 
 letServiceReadLink _ = pure (Right ())
-
-copyFileList _ _ = pure ()
 
 #endif
 
@@ -5827,13 +5809,21 @@ addLinkReading descriptor
 -- On POSIX it does nothing.
 letServiceReadLink :: FilePath -> IO (Either String ())
 
--- | Give the file at the second path the access list of the file at the
--- first: its entries, each inherited or the file's own as it is there, and
--- whether it takes entries from the folder.  The owner stays.  Neither path
--- is followed where it is a link.  A file with no list, as on a volume that
--- keeps none, leaves the other the list its folder gave it.  On POSIX it does
--- nothing.
-copyFileList :: FilePath -> FilePath -> IO ()
+-- | The access list of a file whose security descriptor is given, for the
+-- file that is to take its place, as the descriptor
+-- @Nix.Store.Node.restoreNodeSecurity@ puts it there with: each entry,
+-- inherited or the file's own as it is there, and whether the list takes
+-- entries from the folder.  'Nothing' is a file with no list, which every
+-- account may change, as each file is of a volume that keeps no lists.  A
+-- reason, to follow the file's path, where the descriptor cannot be read.
+keptList :: ByteString -> Either String (Maybe ByteString)
+keptList descriptor
+  | (dsDacl <$> parseSecurityDescriptor descriptor) == Just Nothing = Right Nothing
+  | otherwise = Just . written <$> editDacl Just descriptor
+  where
+    written edit = case edit of
+      ListingWritten list -> list
+      ListingKept -> descriptor
 
 -- ---------------------------------------------------------------------------
 -- Win32 numbers

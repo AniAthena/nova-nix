@@ -1,1 +1,1 @@
-- **Library API:** the new `Nix.FileWrite` replaces a file whole, by a new one renamed over it that is as closed to other accounts as the old one was, and `Nix.Store.Access` exports `copyFileList`.
+- **Library API:** the new `Nix.FileWrite` replaces a file whole, by a new one renamed over it that is as closed to other accounts as the old one was. `Nix.Store.Access` exports `keptList` and `withOwnerOnlyDescriptor`, and on Windows `Nix.Store.Node` exports `restoreNodeSecurity`.
