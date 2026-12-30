@@ -718,11 +718,21 @@ Where the revisions of a flake cannot be counted, as in a shallow clone,
 `flake metadata` prints the reason alone. Upstream prints the lines before the
 count first.
 
+`flake archive --json` refuses a lock file in which an input is among its own
+inputs.
+
+`flake clone` refuses to copy a tree in which two names would be one file on
+this machine. Upstream stops at the second of them, with a part of the tree
+written.
+
+`flake clone` and `flake prefetch` do not take the flags that say how a flake is
+locked, as they lock none for you.
+
 ### What nova-nix does not implement
 
-- The flake commands other than `flake check`, `flake lock`, `flake metadata`,
-  `flake show` and `flake update`, `nix-shell` and `nix-env`, and
-  `nix profile upgrade`.
+- `nix flake info`, `nix flake init`, `nix flake new`,
+  `nix flake prefetch-inputs` and `nix flake archive --to`, `nix-shell` and
+  `nix-env`, and `nix profile upgrade`.
 - `builtins.fetchMercurial`, and the Mercurial inputs of `builtins.fetchTree`
   and of flakes.
 - The checks of a build's outputs ([Builds](#builds)).
