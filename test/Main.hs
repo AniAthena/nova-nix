@@ -440,6 +440,7 @@ import Test.FlakeCli
     testFlakeSettingsCLI,
     testFlakeShellCLI,
     testFlakeShowCLI,
+    testFlakeTemplateCLI,
     testFlakeTreesCLI,
   )
 import Test.FlakeInstallable (testFlakeInstallables)
@@ -1006,6 +1007,7 @@ runSuite = do
           testFlakeMetadataCLI,
           testFlakeFetchedCLI,
           testFlakeTreesCLI,
+          testFlakeTemplateCLI,
           testFlakeAttributes,
           testSuggestions,
           testTarReader,
