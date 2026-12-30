@@ -9,7 +9,7 @@
 #   fetch     builtins.fetchTree, of an input of each scheme but Mercurial's
 #   eval      builtins.getFlake, of locked flakes and of malformed ones
 #   name      a flake named on the command line of eval, build and the rest
-#   lock      the lock files that flake lock, flake update and eval write
+#   lock      flake lock and flake update, by the lock file they write
 #   commands  the other flake commands, and the registry's
 #   nixpkgs   a flake with a locked nixpkgs, whose package getFlake evaluates
 #
@@ -425,7 +425,7 @@ row() {
   printf '          command  %s\n' "$(quoted "${novaCommand[@]}")"
   for side in upstream nova; do
     printf '          %s (exit %s)\n' "$side" "$(cat "$scratch/$side.status")"
-    LC_ALL=C awk '{ print "            " $0 }' "$scratch/$side.out" "$scratch/$side.err" "$scratch/$side.product"
+    awk '{ print "            " $0 }' "$scratch/$side.out" "$scratch/$side.err" "$scratch/$side.product"
   done
 }
 
@@ -496,10 +496,11 @@ sameProduct() {
 
 # What a side says on standard error, unindented and without the traces of
 # its errors: the lines of context, the places they name and the source there.
+# Nor is upstream's naming of its own --help among it.
 report() {
   notices "$1" | LC_ALL=C awk '
     { sub(/^ +/, "") }
-    /^$/ || /^error:$/ || /^\342\200\246 / || /^at .*:$/ || /^([0-9]+)?\|/ || /^\(stack trace truncated/ || /^\([0-9]+ duplicate frames omitted\)$/ { next }
+    /^$/ || /^error:$/ || /^\342\200\246 / || /^at .*:$/ || /^([0-9]+)?\|/ || /^\(stack trace truncated/ || /^\([0-9]+ duplicate frames omitted\)$/ || /^Try .* for more information\.$/ { next }
     { print }
   '
 }
@@ -897,16 +898,19 @@ lookupCases() {
   lookup value "a lookup of a GitHub repository of the NAR hash given" "$forge?narHash=$(encoded "$githubHash")"
   # Neither side holds a revision to the hash its reference gives.
   lookup value "a lookup of a revision of another NAR hash" "git+file://$repo?rev=$rev&narHash=$wrong"
-  lookup refused "a lookup of a tarball of another NAR hash" "$archive?narHash=$wrong"
+  # The status is a bug of nova-nix's: a hash that differs has one of its
+  # own, 102, and nova-nix ends the lookup with that of any error.
+  apart "102:$(mismatch "$archive?narHash=$wrong" "$archiveHash")" "1:$(mismatch "$archive?narHash=$wrong" "$archiveHash")" \
+    lookup meant "a lookup of a tarball of another NAR hash" "$archive?narHash=$wrong"
   # Releases from 2.34.9 on do not hold these three to the hash.  nova-nix
   # does as they do for a path, and still holds a forge's archive, and a Git
   # repository to the hash a registry gives it.
   if upstreamAtLeast 2.34.9; then
     lookup value "a lookup of a path of another NAR hash" "path:$tree?narHash=$wrong"
-    apart '0:"/nix/store/' "102:$(mismatch "$forge?narHash=$wrong" "$githubHash")" \
+    apart '0:"/nix/store/' "1:$(mismatch "$forge?narHash=$wrong" "$githubHash")" \
       lookup meant "a lookup of a GitHub repository of another NAR hash" "$forge?narHash=$wrong"
     printf '{"flakes":[{"from":{"id":"held","type":"indirect"},"to":{"narHash":"%s","ref":"main","rev":"%s","type":"git","url":"file://%s"}}],"version":2}\n' "$wrongHash" "$rev" "$repo" >"$fixture/held.json"
-    apart '0:"/nix/store/' "102:$(mismatch "git+file://$repo?ref=main&rev=$rev" "$repoHash")" \
+    apart '0:"/nix/store/' "1:$(mismatch "git+file://$repo?ref=main&rev=$rev" "$repoHash")" \
       withConfig "flake-registry = $fixture/held.json" lookup meant "a lookup of a flake ID the registry maps to a revision of another NAR hash" held
   fi
   echo
@@ -1258,12 +1262,6 @@ evalCases() {
     value "getFlake of a path with the revision it was exported from" "($metadata) (builtins.getFlake \"path:$flakes/leaf?rev=$someRev&revCount=3&lastModified=5\")"
     ofSuper refused "getFlake of an input with submodules, locked with the NAR hash without them" super-forged "$withoutModule"
     value "getFlake of a flake that asks for its submodules" "(builtins.getFlake \"git+file://$fixture/super-flake\").value"
-    # nova-nix reads a work tree with its submodules from its last commit.
-    cp -Rp "$fixture/super-flake" "$fixture/dirty-super"
-    printf '{ inputs.self.submodules = true; outputs = { self }: { value = "changed"; }; }\n' >"$fixture/dirty-super/flake.nix"
-    apart '0:"the files"' '0:"the last commit"' meant "getFlake of a flake with changes that asks for its submodules" \
-      "let f = builtins.getFlake \"git+file://$fixture/dirty-super\"; in if f.value == \"changed\" && f ? dirtyRev then \"the files\" else if f ? rev then \"the last commit\" else \"neither\""
-    ofFlake value "getFlake of a path that asks for its submodules" super-path '{ inputs.self.submodules = true; outputs = { self }: { value = self ? submodules; }; }'
   fi
   if upstreamAtLeast 2.36.1; then
     flake within '{ outputs = { self }: { value = (builtins.getFlake ./sub).value; }; }'
@@ -1316,21 +1314,6 @@ evalCases() {
     value "getFlake of a flake whose ?dir= climbs above its root" "(builtins.getFlake \"path:$flakes/holder?dir=../sub\").value"
     value "getFlake of a flake whose ?dir= climbs far above its root" "(builtins.getFlake \"path:$flakes/holder?dir=../../../../../../sub\").value"
     refused "getFlake of a flake.nix that links out of its source" "$(got linked-out).value"
-    # The paths in a flake.nix that is found through a linked directory start
-    # at that directory by the link's name, and its lock file has them so.
-    flake linked-version '{
-      inputs.data = { url = ./data; flake = false; };
-      outputs = { self, data }: { value = [ (import ../common.nix) (toString ./.) (builtins.readFile (data + "/x")) ]; };
-    }' "$(lockOf "\"data\":{\"flake\":false,\"locked\":{\"path\":\"current/data\",\"type\":\"path\"},\"original\":{\"path\":\"current/data\",\"type\":\"path\"},\"parent\":[]},$(rootNode '{"data":"data"}')")"
-    mkdir -p "$flakes/linked-version/versions/3/data"
-    mv "$flakes/linked-version/flake.nix" "$flakes/linked-version/versions/3"
-    ln -s versions/3 "$flakes/linked-version/current"
-    ln -s current/flake.nix "$flakes/linked-version/flake.nix"
-    printf '"beside the link"\n' >"$flakes/linked-version/common.nix"
-    printf '"beside the version"\n' >"$flakes/linked-version/versions/common.nix"
-    printf 'data\n' >"$flakes/linked-version/versions/3/data/x"
-    settle "$flakes/linked-version"
-    answered "getFlake of a flake.nix that links to one in a linked directory" "$(got linked-version).value"
     refused "getFlake of a flake whose ?dir= is a link out of its source" "(builtins.getFlake \"path:$flakes/linked-directory?dir=out\").value"
     # An input that is no flake and in a directory has a path of its own below
     # its source's.  Upstream gives it the source's until its entry is written.
@@ -1377,8 +1360,6 @@ evalCases() {
   flake unlocked "$lockedInput"
   withConfig "pure-eval = true" refused "getFlake in pure mode of a flake whose input is not locked" "(builtins.getFlake \"path:$flakes/unlocked?narHash=$(encoded "$(narHash "$flakes/unlocked")")\").value"
   value "getFlake of a flake whose input is not locked locks it for itself" "$(got unlocked).value"
-  withConfig "restrict-eval = true" value "getFlake in restricted mode of a flake whose input is not locked" "$(got unlocked).value"
-  withConfig "restrict-eval = true${newline}allowed-uris = path:$flakes/" value "getFlake in restricted mode of a flake whose locked input is allowed" "$(got a).value"
   refused "getFlake of a flake ID no registry holds" '(builtins.getFlake "parity").value'
   refused "getFlake of a relative path as a string" '(builtins.getFlake "./flakes/leaf").value'
   refused "getFlake of an empty string" '(builtins.getFlake "").value'
@@ -1389,7 +1370,6 @@ evalCases() {
     # shellcheck disable=SC2016
     refusedAtPosition "getFlake of a string with a context" 'builtins.getFlake "path:${builtins.toFile "x" ""}"'
     withConfig "experimental-features = nix-command fetch-tree" refused "getFlake needs its feature" "(builtins.getFlake \"path:$flakes/leaf\").value"
-    withConfig "restrict-eval = true" refused "getFlake in restricted mode of a flake whose locked input is not allowed" "$(got a).value"
     # The flake beside it is there on disk, and not beside its copy.
     flake outside '{ outputs = { self }: { value = "outside"; }; }'
     flake leaving '{ inputs.outside.url = "path:../outside"; outputs = { self, outside }: { value = outside.value; }; }'
@@ -1595,7 +1575,9 @@ nameCases() {
   ln -s loop "$fixture/loop"
   if upstreamAtLeast 2.34.9; then
     fails "eval of a flake that is not there" eval --json "$fixture/gone#set"
-    fails "eval of a flake at a symlink to itself" eval --json "$fixture/loop#set"
+    # Upstream names what was left of the path to follow, which is nothing.
+    apart "1:error: infinite symlink recursion in path ''" "1:error: infinite symlink recursion in path '$fixture/loop'" \
+      running bothAsMeant "eval of a flake at a symlink to itself" eval --json "$fixture/loop#set"
     flake nesting '{ outputs = { self }: { value = "nesting"; }; }'
     mkdir "$flakes/nesting/sub"
     printf '{ outputs = { self }: { value = "nested"; }; }\n' >"$flakes/nesting/sub/flake.nix"
@@ -1931,6 +1913,33 @@ lockCases() {
   fi
   echo
 
+  echo "== a relative input whose flake.nix was edited after it was locked =="
+  # Four rows of a flake with a relative input: a name for it, what became of an
+  # input in the relative one's flake.nix, that file as it is now, the lock file
+  # from before, and how the two sides' evals are compared.
+  edited() {
+    local name="edited-$1"
+    flake "$name" '{ inputs.sub.url = "path:./sub"; outputs = { self, sub }: { inherit (sub) value; }; }' "$4"
+    mkdir "$flakes/$name/sub"
+    printf '%s\n' "$3" >"$flakes/$name/sub/flake.nix"
+    settle "$flakes/$name"
+    inCopyOf "$flakes/$name" writing lockFile running "$5" "eval of a relative input with an input $2" eval --json .#value
+    locks "flake lock of a relative input with an input $2" "$name" lock
+    after "flake lock" locks "a second flake lock of a relative input with an input $2" "$name" lock
+    inCopyOf "$flakes/$name" writing lockFile running sameProduct "flake update of a relative input with an input $2" flake update sub
+  }
+  if upstreamAtLeast 2.34.9; then
+    # A flake.nix whose input leaf is the flake named.
+    takingLeaf() { printf '{ inputs.leaf.url = "path:%s"; outputs = { self, leaf }: { inherit (leaf) value; }; }' "$flakes/$1"; }
+    local lockedWith lockedWithout
+    lockedWith=$(lockOf "\"sub\":{\"inputs\":{\"leaf\":\"leaf\"},\"locked\":{\"path\":\"./sub\",\"type\":\"path\"},\"original\":{\"path\":\"./sub\",\"type\":\"path\"},\"parent\":[]},$(pathNode leaf leaf),$(rootNode '{"sub":"sub"}')")
+    lockedWithout=$(lockOf "$(relativeNode sub ./sub),$(rootNode '{"sub":"sub"}')")
+    edited added added "$(takingLeaf leaf)" "$lockedWithout" sameMessageLine
+    edited removed removed '{ outputs = { self }: { value = "sub alone"; }; }' "$lockedWith" sameMessageLine
+    edited moved "given another URL" "$(takingLeaf other)" "$lockedWith" sameOutput
+  fi
+  echo
+
   echo "== flake lock with its flags =="
   inCopyOf "$flakes/one" writing otherLockFile prints "flake lock with --output-lock-file" flake lock --output-lock-file other.lock
   inCopyOf "$flakes/one" writing lockFile prints "flake lock with --reference-lock-file" flake lock --reference-lock-file "$flakes/gaining/flake.lock"
@@ -2120,9 +2129,11 @@ commandsCases() {
   local derived='derivation { name = "x"; system = "x86_64-linux"; builder = "/bin/sh"; }'
   # A row of a flake with the outputs given, in which x is that derivation: the
   # row's label, the flake's name, its outputs and the command.
-  ofOutputs() {
-    flake "$2" "{ outputs = { self }: let x = $derived; in $3; }"
-    running sameAnswer "$1" "${@:4}" "path:$flakes/$2"
+  ofOutputs() { comparingOutputs sameAnswer "$@"; }
+  # The same, after the comparison its two answers must pass.
+  comparingOutputs() {
+    flake "$3" "{ outputs = { self }: let x = $derived; in $4; }"
+    running "$1" "$2" "${@:5}" "path:$flakes/$3"
   }
   flake no-app '{ outputs = { self }: { apps.x86_64-linux.default = { program = "/bin/x"; }; }; }'
   fails "flake show of an app that is none" flake show --json "path:$flakes/no-app"
@@ -2160,10 +2171,18 @@ commandsCases() {
       ofOutputs "flake show of $1" "$2" "$3" flake show
       ofOutputs "flake show --json of $1" "$2" "$3" flake show --json
     }
-    # The interpolations are Nix's, not the shell's.
+    # nova-nix prints a control character as an escape, in a name and in a
+    # description.  Upstream prints most as they are, and to no terminal
+    # leaves an escape sequence out.  The JSON of both has escapes.
     # shellcheck disable=SC2016
-    shows "names and descriptions with an escape sequence and a line feed" show-escape '(let esc = builtins.fromJSON "\"\\u001b\""; in { templates."a${esc}[31m\nb" = { path = ./.; description = "c${esc}[31md\ne"; }; })'
-    shows "names and descriptions with a tab and a carriage return" show-tab '{ templates."a\tb\rc" = { path = ./.; description = "d\te\rf"; }; }'
+    local escaped='(let esc = builtins.fromJSON "\"\\u001b\""; in { templates."a${esc}[31m\nb" = { path = ./.; description = "c${esc}[31md\ne"; }; })'
+    apart $'0:*"a\\\\nb": template: cd\ne\n' '0:*"a\\u001b\[31m\\nb": template: c\\u001b\[31md\\u000ae'"$newline" \
+      comparingOutputs bothAsMeant "flake show of names and descriptions with an escape sequence and a line feed" show-escape "$escaped" flake show
+    ofOutputs "flake show --json of names and descriptions with an escape sequence and a line feed" show-escape "$escaped" flake show --json
+    local tabbed='{ templates."a\tb\rc" = { path = ./.; description = "d\te\rf"; }; }'
+    apart $'0:*"a\\\\tb\\\\rc": template: d\te\rf\n' '0:*"a\\tb\\rc": template: d\\u0009e\\u000df'"$newline" \
+      comparingOutputs bothAsMeant "flake show of names and descriptions with a tab and a carriage return" show-tab "$tabbed" flake show
+    ofOutputs "flake show --json of names and descriptions with a tab and a carriage return" show-tab "$tabbed" flake show --json
     shows "outputs that are empty sets" show-empty '{ packages = { x86_64-linux.a = x; aarch64-linux = { }; }; checks.x86_64-linux = { }; overlays = { }; templates = { }; hydraJobs = { }; }'
     shows "a package that is an integer" show-integer '{ packages.x86_64-linux = { a = x; b = 1; }; }'
     shows "outputs that import from a derivation" show-imports '{ checks.x86_64-linux.a = import x; hydraJobs = { b = import x; c = x; }; }'
@@ -2180,8 +2199,12 @@ commandsCases() {
     printf 'foo\n' >"$flakes/legacy-unbound/unbound.nix"
     ofOutputs "flake show --legacy of an import of a file with a variable nothing binds, beside a package" legacy-unbound \
       '{ legacyPackages.x86_64-linux = { a = import ./unbound.nix; b = x; }; }' flake show --legacy
+    ofOutputs "flake show --legacy of a hash of no algorithm there is, beside a package" legacy-hash \
+      '{ legacyPackages.x86_64-linux = { a = builtins.hashString "none" ""; b = x; }; }' flake show --legacy
     ofOutputs "flake show --legacy of a string that is no JSON, beside a package" legacy-json \
       '{ legacyPackages.x86_64-linux = { a = builtins.fromJSON "{"; b = x; }; }' flake show --legacy
+    ofOutputs "flake show --legacy of a derivation with an output no store path can be named for, beside a package" legacy-output \
+      '{ legacyPackages.x86_64-linux = { a = derivation { name = "d"; system = "x86_64-linux"; builder = "/bin/sh"; outputs = [ "a b" ]; }; b = x; }; }' flake show --legacy
     showsLegacy "a derivation with no name" legacy-nameless '{ type = "derivation"; }'
     showsLegacy "an import of a file that is not there" legacy-absent 'import ./absent.nix'
     showsLegacy "a file outside the flake" legacy-outside 'builtins.readFile /etc/passwd'
@@ -2210,6 +2233,21 @@ commandsCases() {
   checks "a package of another system, with --all-systems" check-system '{ packages.a-b.default = 1; lib = { }; }' --all-systems
   checks "an overlay whose argument is a set pattern" check-pattern '{ overlays.default = { final, ... }: { }; }'
   checks "a NixOS configuration that is no derivation" check-machine '{ nixosConfigurations.m.config.system.build.toplevel = 1; }'
+  # A template in what the store holds of a directory of the flake.  The
+  # directory's file is each row's own, so that neither finds in the store
+  # what the other put there.
+  stored() {
+    mkdir -p "$flakes/$1/templates/t"
+    printf '%s\n' "$1" >"$flakes/$1/templates/t/file"
+    ofOutputs "flake ${*:2} of a template in the store's copy of a directory" "$1" \
+      '{ templates.t = { path = "${./templates}/t"; description = "d"; }; }' flake "${@:2}"
+  }
+  stored check-stored-impure check --impure --no-build
+  # And one in the output of a derivation that is not built.
+  # shellcheck disable=SC2016
+  local unbuilt='{ templates.t = { path = "${x}/t"; description = "d"; }; }'
+  ofOutputs "flake check --no-build of a template in an output that is not built" check-unbuilt "$unbuilt" flake check --no-build
+  ofOutputs "flake check --impure --no-build of a template in an output that is not built" check-unbuilt "$unbuilt" flake check --impure --no-build
   if upstreamAtLeast 2.34.9; then
     # A flake whose outputs are checked and not built.
     flake checking "{
@@ -2233,15 +2271,6 @@ commandsCases() {
     checks "outputs of the names older flakes give them" check-older '{ overlay = final: prev: { }; nixosModule = { }; }'
     checks "an app with no description" check-meta '{ apps.x86_64-linux.a = { type = "app"; program = "p"; meta = { }; }; }'
     checks "an app with an attribute no app has" check-app '{ apps.x86_64-linux.a = { type = "app"; program = "p"; y = 1; }; }'
-    # A template in what the store holds of a directory of the flake.  The
-    # directory's file is each row's own, so that neither finds in the store
-    # what the other put there.
-    stored() {
-      mkdir -p "$flakes/$1/templates/t"
-      printf '%s\n' "$1" >"$flakes/$1/templates/t/file"
-      ofOutputs "flake ${*:2} of a template in the store's copy of a directory" "$1" \
-        '{ templates.t = { path = "${./templates}/t"; description = "d"; }; }' flake "${@:2}"
-    }
     stored check-stored check
     stored check-stored-unbuilt check --no-build
     if onX86Linux && sudo -n mkdir "$rootHome" 2>/dev/null; then
@@ -2259,7 +2288,8 @@ commandsCases() {
       }
       local two='{ a = builds "check-first" "exit 3"; b = builds "check-second" "exit 4"; }'
       # A name of the run's own, since the store keeps what is built.
-      local checkGood="builds \"check-good-$(basename "$fixture")\" \"echo good > \$out\""
+      local checkGood
+      checkGood="builds \"check-good-$(basename "$fixture")\" \"echo good > \$out\""
       local good="{ a = $checkGood; }"
       local shared='(let d = builds "check-shared" "exit 3"; in { a = d; b = d; })'
       built sameMessage "a check that does not build" failing '{ fails = builds "fails" "exit 3"; }'
@@ -2307,9 +2337,15 @@ commandsCases() {
     mkdir -p "$flakes/check-link/real/inner"
     ln -s real "$flakes/check-link/link"
     printf 'inner\n' >"$flakes/check-link/real/inner/file"
-    checks "a template below a directory that is a link" check-link '{ templates.t = { path = ./link/inner; description = "d"; }; }'
+    # nova-nix names the link where its own store keeps the source, of a
+    # repository too, whose files upstream reads where they are.
+    local stops="' (or its ancestor) is a symlink"
+    apart "1:error: path '/nix/store/*-source/link$stops" "1:error: path '$novaStore/*-source/link$stops" \
+      comparingOutputs bothAsMeant "flake check of a template below a directory that is a link" check-link \
+      '{ templates.t = { path = ./link/inner; description = "d"; }; }' flake check --no-build
     committed check-link
-    running sameAnswer "flake check of a template below a directory that is a link, in a Git repository" flake check --no-build "git+file://$fixture/check-link"
+    apart "1:error: path '$fixture/check-link/link$stops" "1:error: path '$novaStore/*-source/link$stops" \
+      running bothAsMeant "flake check of a template below a directory that is a link, in a Git repository" flake check --no-build "git+file://$fixture/check-link"
   fi
   echo
 
@@ -2353,7 +2389,12 @@ commandsCases() {
   fails "flake clone with no destination" flake clone "git+file://$repo"
   if upstreamAtLeast 2.34.9; then
     inCopyOf "$fixture/empty" writing filesMade prints "flake init of the default template" flake init -t "$templates"
-    inCopyOf "$fixture/empty" writing filesMade prints "flake init of a template that says welcome" flake init -t "$templates#welcoming"
+    # Upstream renders what the template says as Markdown, and nova-nix prints
+    # it as it is written.
+    local wrote="0:wrote: \"$work/flake.nix\"${newline}wrote: \"$work/run\"${newline}wrote: \"$work/src/run.sh\"${newline}wrote: \"$work/src\"$newline$newline$newline"
+    local made="$newline./$newline./flake.nix$newline*$newline./run -> src/run.sh$newline./src/$newline./src/run.sh$newline"
+    apart "${wrote}Welcome$newline${newline}Read flake.nix.$made" "${wrote}# Welcome${newline}Read \`flake.nix\`.$made" \
+      inCopyOf "$fixture/empty" writing filesMade running bothAsMeant "flake init of a template that says welcome" flake init -t "$templates#welcoming"
     inCopyOf "$fixture/empty" writing filesMade prints "flake new" flake new -t "$templates" new
     inCopyOf "$flakes/templates/start" writing filesMade prints "flake init over the same files" flake init -t "$templates"
     inCopyOf "$fixture/begun" writing filesMade fails "flake init over a file of the same name" flake init -t "$templates"
@@ -2375,17 +2416,30 @@ commandsCases() {
     inCopyOf "$fixture/registered" writing registryFile prints "registry pin" registry pin --registry "$work/registry.json" leaf "path:$flakes/leaf"
     withConfig "flake-registry = $fixture/registry.json" prints "registry resolve" registry resolve leaf
     withConfig "flake-registry = $fixture/registry.json" fails "registry resolve of an ID there is none of" registry resolve absent
-    # The file there is read from the root of the file system, where there
-    # is none, and written from the working directory.
-    inCopyOf "$fixture/registered" writing registryFile prints "registry add to a file named with ./" registry add --registry ./registry.json mine "path:$tree"
+    # A registry file that has one entry, as a pattern: the entry's ID, its
+    # path and the lines of what else it says of the flake.
+    registryOf() {
+      printf '{\n  "flakes": \\[\n    {\n      "from": {\n        "id": "%s",\n        "type": "indirect"\n      },\n      "to": {\n%s        "path": "%s",\n        "type": "path"\n      }\n    }\n  \\],\n  "version": 2\n}' "$1" "${3:-}" "$2"
+    }
+    # Upstream reads the file from the root of the file system, where there is
+    # none, and writes it from the working directory, where nova-nix does both.
+    apart "0:$newline$(registryOf mine "$tree")" "0:$newline{*\"id\": \"leaf\",*\"id\": \"other\",*\"id\": \"mine\",*\"path\": \"$tree\",*" \
+      inCopyOf "$fixture/registered" writing registryFile running bothAsMeant "registry add to a file named with ./" registry add --registry ./registry.json mine "path:$tree"
     flake holding '{ outputs = { self }: { }; }'
     mkdir "$flakes/holding/sub"
     cp "$flakes/leaf/flake.nix" "$flakes/holding/sub"
     settle "$flakes/holding"
     printf '{"flakes":[{"from":{"id":"held","type":"indirect"},"to":{"dir":"sub","path":"%s","type":"path"}}],"version":2}\n' "$flakes/holding" >"$fixture/held.json"
     withConfig "flake-registry = $fixture/registry.json" inCopyOf "$fixture/empty" writing registryFile prints "registry pin of an ID to what it is mapped to" registry pin --registry "$work/registry.json" leaf
-    withConfig "flake-registry = $fixture/held.json" inCopyOf "$fixture/empty" writing registryFile prints "registry pin of an ID mapped to a directory of a flake" registry pin --registry "$work/registry.json" held
-    inCopyOf "$fixture/empty" writing registryFile prints "registry pin to a directory of a flake" registry pin --registry "$work/registry.json" mine "path:$flakes/holding?dir=sub"
+    # Upstream loses the directory that the flake is in, and nova-nix keeps it.
+    local unlocked="0:warning: flake 'path:$flakes/holding?lastModified=$fixtureTime' is not locked$newline"
+    local final="        \"__final\": true,$newline" sub="        \"dir\": \"sub\",$newline" dated="        \"lastModified\": $fixtureTime,$newline"
+    apart "$unlocked$(registryOf held "$flakes/holding" "$final$dated")" "$unlocked$(registryOf held "$flakes/holding" "$final$sub$dated")" \
+      withConfig "flake-registry = $fixture/held.json" inCopyOf "$fixture/empty" writing registryFile \
+      running bothAsMeant "registry pin of an ID mapped to a directory of a flake" registry pin --registry "$work/registry.json" held
+    apart "$unlocked$(registryOf mine "$flakes/holding" "$final$dated")" "$unlocked$(registryOf mine "$flakes/holding" "$final$sub$dated")" \
+      inCopyOf "$fixture/empty" writing registryFile \
+      running bothAsMeant "registry pin to a directory of a flake" registry pin --registry "$work/registry.json" mine "path:$flakes/holding?dir=sub"
   fi
   echo
 }

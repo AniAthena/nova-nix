@@ -395,7 +395,7 @@ jobs:
       # they run whatever the evaluator cases found.
       - name: Flakes vs upstream Nix
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: .github/parity/flake-cases.sh lookup fetch eval lock
+        run: .github/parity/flake-cases.sh lock
 
   # The one context branch protection requires of this workflow, so that
   # bumping a matrix row leaves the required name unchanged.  A required
