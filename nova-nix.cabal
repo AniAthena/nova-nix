@@ -576,6 +576,7 @@ library cli
     Nix.Cli.Daemon.Posix.InstallPlan
     Nix.Cli.Daemon.Posix.Plan
     Nix.Cli.Exchange
+    Nix.Cli.Locking
     Nix.Cli.Missing
     Nix.Cli.Reference
     Nix.Cli.Release
