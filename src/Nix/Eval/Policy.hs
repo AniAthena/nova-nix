@@ -30,6 +30,7 @@ module Nix.Eval.Policy
   ( -- * Policy
     EvalPolicy (..),
     ImportFromDerivation (..),
+    ForgeArchives (..),
     unrestrictedPolicy,
     pathsRestricted,
 
@@ -118,6 +119,8 @@ data EvalPolicy = EvalPolicy
     -- | Whether a path reader may build or substitute what its argument's
     -- context names.
     epImportFromDerivation :: !ImportFromDerivation,
+    -- | What a forge's revision says of the archive served of it.
+    epForgeArchives :: !ForgeArchives,
     -- | Upstream's @experimental-features@: what reading a flake
     -- reference or a fetcher input may need.
     epExperimentalFeatures :: !FeatureSet
@@ -140,8 +143,15 @@ data ImportFromDerivation
     TraceImportFromDerivation
   deriving (Eq, Show)
 
+-- | Whether a forge is trusted to serve, as the archive of a revision, that
+-- revision's tree, which nothing in the archive shows: upstream's
+-- @trust-tarballs-from-git-forges@.
+data ForgeArchives = TrustForgeArchives | CheckForgeArchives
+  deriving (Eq, Show)
+
 -- | Upstream's default: every confinement off, nothing listed, an import
--- from derivation allowed and not traced, and no experimental feature.
+-- from derivation allowed and not traced, a forge's archives trusted, and no
+-- experimental feature.
 unrestrictedPolicy :: EvalPolicy
 unrestrictedPolicy =
   EvalPolicy
@@ -150,6 +160,7 @@ unrestrictedPolicy =
       epAllowedUris = [],
       epTraceVerbose = False,
       epImportFromDerivation = AllowImportFromDerivation,
+      epForgeArchives = TrustForgeArchives,
       epExperimentalFeatures = noFeatures
     }
 

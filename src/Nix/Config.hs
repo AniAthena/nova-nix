@@ -12,7 +12,9 @@
 -- fetched with (@access-tokens@), whether @builtins.traceVerbose@
 -- traces (@trace-verbose@), whether a path
 -- reader may build what its argument's context names
--- (@allow-import-from-derivation@, @trace-import-from-derivation@), how
+-- (@allow-import-from-derivation@, @trace-import-from-derivation@),
+-- whether a forge's archive of a commit is trusted to be that commit's
+-- (@trust-tarballs-from-git-forges@), how
 -- builds are sandboxed (@sandbox@ and the settings beside it, macOS's
 -- @allowed-impure-host-deps@ and @darwin-log-sandbox-violations@ among
 -- them), which systems' builders the machine runs (@extra-platforms@),
@@ -290,6 +292,8 @@ data NixConfig = NixConfig
     ncAllowImportFromDerivation :: !Bool,
     -- | Upstream @trace-import-from-derivation@.
     ncTraceImportFromDerivation :: !Bool,
+    -- | Upstream @trust-tarballs-from-git-forges@.
+    ncTrustTarballsFromGitForges :: !Bool,
     -- | Upstream's @sandbox@, when a source sets it.  Its default is
     -- @true@ on Linux and @false@ elsewhere, the caller's to apply.
     ncSandbox :: !(Maybe SandboxMode),
@@ -476,6 +480,7 @@ defaultNixConfigFor host =
       ncTraceVerbose = False,
       ncAllowImportFromDerivation = True,
       ncTraceImportFromDerivation = False,
+      ncTrustTarballsFromGitForges = True,
       ncSandbox = Nothing,
       ncSandboxFallback = True,
       ncSandboxPaths = StringSetValue KeepsDefault Set.empty,
@@ -1260,6 +1265,7 @@ resolveName name = case baseSetting name of
       | n == traceVerboseKey = Just (BoolSetting TraceVerboseField)
       | n == allowImportFromDerivationKey = Just (BoolSetting AllowImportFromDerivationField)
       | n == traceImportFromDerivationKey = Just (BoolSetting TraceImportFromDerivationField)
+      | n == trustTarballsFromGitForgesKey = Just (BoolSetting TrustTarballsFromGitForgesField)
       | n == maxCallDepthKey = Just (ScalarSetting MaxCallDepthField)
       | n == coresKey || n == coresAlias = Just (ScalarSetting CoresField)
       | n == substitutionJobsKey || n == substitutionJobsAlias = Just (ScalarSetting SubstitutionJobsField)
@@ -1349,6 +1355,7 @@ data BoolField
   | TraceVerboseField
   | AllowImportFromDerivationField
   | TraceImportFromDerivationField
+  | TrustTarballsFromGitForgesField
   | SandboxFallbackField
   | RequireDropGroupsField
   | FilterSyscallsField
@@ -1527,6 +1534,7 @@ boolFieldKey PureEvalField = pureEvalKey
 boolFieldKey TraceVerboseField = traceVerboseKey
 boolFieldKey AllowImportFromDerivationField = allowImportFromDerivationKey
 boolFieldKey TraceImportFromDerivationField = traceImportFromDerivationKey
+boolFieldKey TrustTarballsFromGitForgesField = trustTarballsFromGitForgesKey
 boolFieldKey SandboxFallbackField = sandboxFallbackKey
 boolFieldKey RequireDropGroupsField = requireDropGroupsKey
 boolFieldKey FilterSyscallsField = filterSyscallsKey
@@ -1549,6 +1557,7 @@ getBool PureEvalField = Just . ncPureEval
 getBool TraceVerboseField = Just . ncTraceVerbose
 getBool AllowImportFromDerivationField = Just . ncAllowImportFromDerivation
 getBool TraceImportFromDerivationField = Just . ncTraceImportFromDerivation
+getBool TrustTarballsFromGitForgesField = Just . ncTrustTarballsFromGitForges
 getBool SandboxFallbackField = Just . ncSandboxFallback
 getBool RequireDropGroupsField = ncRequireDropSupplementaryGroups
 getBool FilterSyscallsField = Just . ncFilterSyscalls
@@ -1569,6 +1578,7 @@ setBool PureEvalField v config = config {ncPureEval = v}
 setBool TraceVerboseField v config = config {ncTraceVerbose = v}
 setBool AllowImportFromDerivationField v config = config {ncAllowImportFromDerivation = v}
 setBool TraceImportFromDerivationField v config = config {ncTraceImportFromDerivation = v}
+setBool TrustTarballsFromGitForgesField v config = config {ncTrustTarballsFromGitForges = v}
 setBool SandboxFallbackField v config = config {ncSandboxFallback = v}
 setBool RequireDropGroupsField v config = config {ncRequireDropSupplementaryGroups = Just v}
 setBool FilterSyscallsField v config = config {ncFilterSyscalls = v}
@@ -1869,6 +1879,7 @@ boolCarriage PureEvalField = ClientsOwn
 boolCarriage TraceVerboseField = ClientsOwn
 boolCarriage AllowImportFromDerivationField = ClientsOwn
 boolCarriage TraceImportFromDerivationField = ClientsOwn
+boolCarriage TrustTarballsFromGitForgesField = ClientsOwn
 boolCarriage SandboxFallbackField = everySystem
 boolCarriage RequireDropGroupsField = Sent (EverySystemBut [windowsOs])
 boolCarriage FilterSyscallsField = Sent (OnlySystems [linuxOs])
@@ -2037,6 +2048,10 @@ pureEvalKey = "pure-eval"
 restrictEvalKey = "restrict-eval"
 traceImportFromDerivationKey = "trace-import-from-derivation"
 traceVerboseKey = "trace-verbose"
+
+-- | Whether a forge's archive of a commit is trusted to be that commit's.
+trustTarballsFromGitForgesKey :: ByteString
+trustTarballsFromGitForgesKey = "trust-tarballs-from-git-forges"
 
 sandboxKey, sandboxFallbackKey, sandboxPathsKey, sandboxBuildDirKey, sandboxDevShmSizeKey, requireDropGroupsKey, sslCertFileKey :: ByteString
 sandboxKey = "sandbox"
