@@ -1,0 +1,2 @@
+- **The settings a flake asks for in its `nixConfig` are used when you allow them.** A command given a flake asks about each one, with its value, and can keep the answer in `trusted-settings.json`, as upstream does; with no terminal to ask in it ignores them with a warning. `--accept-flake-config`, or the new `accept-flake-config` setting, uses them all without asking.
+- **Library API:** `Nix.Config` gains `ncAcceptFlakeConfig` and exports `applyWithWarnings`, and `Nix.Eval.IO` gains `SessionFetches`, with which a session goes on from what another fetched.

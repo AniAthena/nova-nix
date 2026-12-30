@@ -24,6 +24,12 @@ module Nix.Eval.IO
     runEvalIOTraced,
     failureRaised,
 
+    -- * What a session fetched
+    SessionFetches,
+    noFetches,
+    sessionFetches,
+    adoptFetches,
+
     -- * Sessions
     SessionSettings (..),
     SessionStore (..),
@@ -91,7 +97,7 @@ import Control.Exception
     try,
     tryJust,
   )
-import Control.Monad (foldM, forM, guard, mfilter, unless, void, when, (>=>))
+import Control.Monad (filterM, foldM, forM, guard, mfilter, unless, void, when, (>=>))
 import Control.Monad.Except (ExceptT (..), liftEither, runExceptT)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (ReaderT (..), ask, asks, local)
@@ -3727,6 +3733,27 @@ runEvalIOTraced st (EvalIO action) = do
       | Just (NixEvalError _ failure _) <- fromException err -> pure (Left failure)
       | Just (NixAbortError failure _ _) <- fromException err -> pure (Left failure)
       | otherwise -> pure (Left (untracedFailure (exceptionText err)))
+
+-- | What a session fetched for each input, for a later session of the same
+-- command to go on from.  A look at the same work tree twice could find two
+-- trees, and would warn of its changes twice.
+newtype SessionFetches = SessionFetches (Map Input FetchedInput)
+
+-- | Nothing fetched.
+noFetches :: SessionFetches
+noFetches = SessionFetches Map.empty
+
+-- | What a session has fetched so far.
+sessionFetches :: EvalState -> IO SessionFetches
+sessionFetches st = SessionFetches <$> readIORef (esFetchedInputs st)
+
+-- | Take over what an earlier session fetched, as this session's own
+-- fetches.  A tree the store no longer holds is left to be fetched again.
+adoptFetches :: SessionFetches -> EvalIO ()
+adoptFetches (SessionFetches fetches) = do
+  held <- Map.fromList <$> filterM (adoptStorePath . fetchedPath . snd) (Map.toList fetches)
+  cell <- EvalIO (asks esFetchedInputs)
+  EvalIO (liftIO (modifyIORef' cell (<> held)))
 
 -- | The failure an action raises, for a caller that reports it and goes on
 -- evaluating.

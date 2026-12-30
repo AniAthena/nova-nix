@@ -663,6 +663,8 @@ executable nova-nix
   hs-source-dirs:   app
   autogen-modules:  Paths_nova_nix
   other-modules:
+    Command.FlakeSettings
+    Command.NamedFlake
     Command.Session
     Command.Target
     Paths_nova_nix
@@ -791,8 +793,9 @@ test-suite nova-nix-test
     Test.FileRead
     Test.FileWrite
     Test.Flake
-    Test.FlakeInstallable
     Test.FlakeLock
+    Test.FlakeCli
+    Test.FlakeInstallable
     Test.FlakeLocking
     Test.FlakeSettings
     Test.FlakeTarget

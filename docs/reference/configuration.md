@@ -75,6 +75,33 @@ description of the commit a branch is at. Your later commands use both without
 the token. Another user's ask the forge themselves, unless the flake gives a
 `narHash` that the store holds.
 
+## Settings a flake asks for
+
+A flake can ask for settings in its `nixConfig`, such as a cache that holds its
+packages. A setting can do what you can: trust a key, or run a program after
+each build. So a command that is given a flake asks about each one, and shows
+its value:
+
+```text
+do you want to allow configuration setting 'extra-substituters' to be set to 'https://cache.example.org' (y/N)?
+```
+
+It then asks whether to keep your answer, which holds for that very value of the
+setting. A setting you do not allow is ignored with a warning. So is each one
+you have not answered for where there is no terminal to ask in, as in a script.
+
+The answers are in `trusted-settings.json`, in `~/.local/share/nix` on macOS and
+Linux and in `%LOCALAPPDATA%\nix\data` on Windows. Edit the file to change one.
+`NIX_DATA_HOME` moves it.
+
+`--accept-flake-config` uses every setting a flake asks for without a question,
+and `accept-flake-config = true` in `nix.conf` does so for every flake. Give the
+flag only with a flake whose author you trust as you trust yourself.
+
+Whatever you allow, a flake does not change the store a command uses, and does
+not turn pure evaluation off. The prompt it asks for is used without a question,
+by `develop` alone.
+
 ## The system file on Windows
 
 The system file is `%ProgramData%\nix\nix.conf`, in the folder Windows names
