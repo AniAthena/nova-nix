@@ -6,9 +6,10 @@
 -- attributes, and back to a string.
 --
 -- A string is read in upstream's order: first as a flake ID
--- (@nixpkgs\/branch#attr@), then as a URL, then as a path.  The path form
--- here is the one with no base directory, as @builtins.parseFlakeRef@
--- reads it, where a path must be absolute.  "Nix.Flake.Directory" reads a
+-- (@nixpkgs\/branch#attr@), then as a URL, then as a path.  There is no
+-- directory here to read a relative path from: it is refused, as
+-- @builtins.parseFlakeRef@ refuses one, or kept as it is where a flake gives
+-- it for an input ('parseInputFlakeRef').  "Nix.Flake.Directory" reads a
 -- reference against a directory, as a command does.
 module Nix.Flake.Ref
   ( -- * References
