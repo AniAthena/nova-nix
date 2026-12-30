@@ -242,6 +242,7 @@ library
     Nix.Flake.Ref
     Nix.Flake.Registry
     Nix.Flake.Settings
+    Nix.Flake.Template
     Nix.Flake.WorkTree
     Nix.Flake.Show
     Nix.Host
@@ -818,6 +819,7 @@ test-suite nova-nix-test
     Test.FlakeMetadata
     Test.FlakeSettings
     Test.FlakeTarget
+    Test.FlakeTemplate
     Test.FlakeBuild
     Test.FlakeOutputs
     Test.GetDrvs
