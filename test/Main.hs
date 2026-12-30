@@ -423,6 +423,7 @@ import Test.FetchCache
   )
 import Test.Fetchzip (testFetchzipBuild, testFetchzipRoot)
 import Test.FileRead (testFileRead)
+import Test.Flake (testFlakeFiles)
 import Test.FlakeLock (testLockFileChanges, testLockFileInputs, testLockFileReading, testLockFileWriting)
 import Test.FlakeTarget (testFlakeAttributes, testFlakeDirectories, testSuggestions)
 import Test.GetDrvs (testDerivedTargets, testDerivedTargetsIO, testGetDrvs, testGetDrvsIO)
@@ -941,6 +942,7 @@ runSuite = do
           testSuggestions,
           testTreePaths,
           testTreeFilesIO,
+          testFlakeFiles,
           testLockFileReading,
           testLockFileWriting,
           testLockFileInputs,
