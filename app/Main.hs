@@ -42,6 +42,7 @@ import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.Int (Int32)
 import Data.List (find, intercalate, mapAccumL, sort)
 import Data.List.NonEmpty (NonEmpty (..))
+import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, maybeToList)
 import qualified Data.Set as Set
@@ -368,7 +369,7 @@ import Nix.ExperimentalFeature (addFeatures, featureSetWarnings, parseFeatures)
 import Nix.Fetch.CacheHome (lazyDownloadCache)
 import Nix.Fetch.Download (DownloadSource (RemoteUrl), downloadBytes)
 import Nix.FileLimit (raiseFileLimit)
-import Nix.Flake.Registry (RegistrySource (..), globalRegistrySource)
+import Nix.Flake.Registry (RegistryKind (..), RegistrySource (..), globalRegistrySource)
 import Nix.Hash (FileIngestionMethod, parseHashAlgo)
 import Nix.Host (Host (..), currentHost)
 import Nix.HostPath (hostPathFromBytes, hostPathText)
@@ -663,15 +664,19 @@ lookupPathSources opts config policy home = do
     nixPathFlagBytes (SetNixPath value) = SetNixPath <$> commandLineBytes "--nix-path" value
     nixPathFlagBytes (ExtendNixPath value) = ExtendNixPath <$> commandLineBytes "--extra-nix-path" value
 
--- | The flake registries a @flake:@ search path entry is looked up in, in
--- upstream's order: the user's, the system's, and the global one the
--- @flake-registry@ setting names ('Config.flakeRegistryPaths',
--- 'globalRegistrySource').
-flakeRegistrySources :: NixConfig -> IO [RegistrySource]
+-- | The flake registries a flake reference is looked up in: the user's, the
+-- system's, and the global one the @flake-registry@ setting names
+-- ('Config.flakeRegistryPaths', 'globalRegistrySource').
+flakeRegistrySources :: NixConfig -> IO (Map RegistryKind RegistrySource)
 flakeRegistrySources config = do
   locations <- configLocations
   (user, system) <- either (failWith . ("error: " <>)) pure (Config.flakeRegistryPaths locations)
-  pure (RegistryFile user : maybe [] (pure . RegistryFile) system ++ maybeToList (globalRegistrySource hostPathRules (ncFlakeRegistry config)))
+  pure . Map.mapMaybe id $
+    Map.fromList
+      [ (UserRegistry, Just (RegistryFile user)),
+        (SystemRegistry, RegistryFile <$> system),
+        (GlobalRegistry, globalRegistrySource hostPathRules (ncFlakeRegistry config))
+      ]
 
 -- | The bytes of the name of the data dir's @nix@ directory, which holds
 -- the bundled @\<nix/*\>@ expressions, against the working directory
