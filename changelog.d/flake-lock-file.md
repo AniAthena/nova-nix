@@ -1,0 +1,1 @@
+- **Library API:** the new `Nix.Flake.Lock` reads a flake's lock file as the graph it holds. `Nix.Fetch.Input` exports `inputRelativePath`, `Nix.Fetch.Attrs` `attrsFromJson`, and `Nix.Json` `documentVersion`, `versionMember`, `jsonItems`, `jsonMembers`, `jsonAsArray`, `jsonAsBool` and `jsonAsText`.
