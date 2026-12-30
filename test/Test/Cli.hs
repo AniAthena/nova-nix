@@ -6186,6 +6186,7 @@ testNixConfig = do
                   ("trace-import-from-derivation", "true"),
                   ("allow-dirty", "false"),
                   ("warn-dirty", "false"),
+                  ("trust-tarballs-from-git-forges", "false"),
                   ("bash-prompt", "p"),
                   ("bash-prompt-prefix", "p"),
                   ("bash-prompt-suffix", "p"),
@@ -6497,6 +6498,9 @@ testEvalPolicyCLI = do
       -- string is coerced to a path on every platform.
       outsideFile = T.unpack (canonPathValue (T.pack (root </> "outside.txt")))
       helpFirstLine = maybe "" T.unpack (listToMaybe Ref.helpLines)
+      forgeIn = "experimental-features = flakes\npure-eval = true\nrestrict-eval = true\n"
+      forgeUrl = "github:owner/repo/" <> replicate 40 '1'
+      forgeRevision = "builtins.fetchTree \"" <> forgeUrl <> "\""
       isolate extraConfig =
         ("NIX_CONFIG", noCachesConfig <> extraConfig)
           : ("XDG_CONFIG_HOME", root </> "config")
@@ -6600,6 +6604,10 @@ testEvalPolicyCLI = do
         -- evaluation (EvalState's constructor, eval.cc), each on its own,
         -- and keeps the answer for every lookup.  Each is compared with
         -- nix-instantiate 2.36.0.
+        -- What refuses the second is reached only past what refuses the first,
+        -- and stops it before anything is asked of the forge.
+        expectRun "in pure mode a forge's revision is refused where the setting says its forge is not trusted" (forgeIn <> "trust-tarballs-from-git-forges = false\n") ["eval", "--expr", forgeRevision] (ExitFailure 1, [], ["error: in pure evaluation mode, 'fetchTree' doesn't fetch unlocked input '" <> forgeUrl <> "'"]),
+        expectRun "in pure mode a forge's revision may be fetched where the forge is trusted, as it is by default" forgeIn ["eval", "--expr", forgeRevision] (ExitFailure 1, [], ["error: access to URI '" <> forgeUrl <> "' is forbidden in restricted mode"]),
         expectRun "restricted evaluation warns of a root that is not there as it starts" "" ["eval", "--restrict-eval", "-I", absentRoot, "--expr", "1"] (ExitSuccess, ["1"], [notThere absentRoot]),
         expectRun "a root warned of as restricted evaluation starts is not warned of again by a lookup" "" (["eval", "--restrict-eval", "-I", absentRoot] ++ readAllowed) (ExitSuccess, ["\"hello\\n\""], [notThere absentRoot]),
         expectRun "under --restrict-eval a relative root is looked for against the working directory" "" (["eval", "--restrict-eval", "-I", relativeAbsent] ++ readAllowed) (ExitSuccess, ["\"hello\\n\""], [notThere relativeAbsent]),
