@@ -1,0 +1,2 @@
+- **A profile an older Nix made from flakes can be read and changed.** The manifests of Nix before 2.20 do not name their packages, and one with a package from a flake was refused. Such a package is now named after its flake as upstream names it: `hello` for `nixpkgs#hello`, the repository's name for a default package.
+- **Library API:** the new `Nix.Profile.ElementName` reads that name off a flake's URL, and `Nix.Profile.Manifest` exports `elementName`, the name an element goes by where nothing gives it one. `UnnamedFlakeElement` is gone from `ManifestError`.

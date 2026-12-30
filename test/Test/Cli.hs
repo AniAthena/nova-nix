@@ -53,7 +53,7 @@ where
 import qualified Codec.Archive.Tar as Tar
 import qualified Codec.Compression.GZip as GZip
 import Control.Exception (IOException, bracket, bracket_, displayException, finally, try)
-import Control.Monad (filterM, foldM, forM_, unless, void, when)
+import Control.Monad (filterM, foldM, forM, forM_, unless, void, when)
 import Control.Monad.State.Strict (State, modify', runState)
 import DaemonLink (builtExecutable, daemonAddress, isolatedStoreEnvironment, noCachesConfig, withEmptyHome)
 import qualified Data.ByteString as BS
@@ -380,6 +380,34 @@ testProfileCLI = withTestShell $ \shell -> do
         swept <- nn ["store", "gc", "--store", storeArg]
         betaSwept <- not <$> Dir.doesPathExist (inStore beta)
         alphaKept <- Dir.doesPathExist (inStore alpha)
+        -- A profile of each older version as the release that made it left
+        -- one, a link to a generation whose manifest does not name the two
+        -- packages a flake made, with one of them taken off and another
+        -- package added.
+        let gamma = profileFixture 'g' "gamma-1.0"
+            delta = profileFixture 'h' "delta-1.0"
+            fromFlake urlKey original locked attribute path =
+              "{\"active\":true,\"attrPath\":\"packages.x86_64-linux." <> attribute <> "\",\"original" <> urlKey <> "\":\"" <> original <> "\",\"outputs\":null,\"priority\":5,\"storePaths\":[\"" <> canonical path <> "\"],\"" <> T.toLower urlKey <> "\":\"" <> locked <> "\"}"
+            deltaTool urlKey = fromFlake urlKey "github:o/tool" "github:o/tool/0123456789abcdef0123456789abcdef01234567" "default" delta
+            olderManifest version urlKey =
+              "{\"elements\":[" <> fromFlake urlKey "flake:nixpkgs" "github:o/r" "gamma" gamma <> "," <> deltaTool urlKey <> "],\"version\":" <> T.pack (show (version :: Int)) <> "}"
+            olderGenerations = [(profileFixture 'i' "profile", olderManifest 1 "Uri"), (profileFixture 'j' "profile", olderManifest 2 "Url")]
+        writeStaged (stage "gamma" </> "bin" </> "gamma") (script "gamma")
+        writeStaged (stage "delta" </> "bin" </> "delta") (script "delta")
+        forM_ olderGenerations $ \(generation, manifest) -> writeStaged (stage (T.unpack (spHash generation)) </> "manifest.json") (TE.encodeUtf8 manifest)
+        olderStore <- openStore testLogger storeDir
+        mapM_ (\(name, path) -> addToStore olderStore (stage name) path Nothing []) [("gamma", gamma), ("delta", delta)]
+        forM_ olderGenerations $ \(generation, _) -> addToStore olderStore (stage (T.unpack (spHash generation))) generation Nothing [gamma, delta]
+        closeStore olderStore
+        olderChanged <- forM olderGenerations $ \(generation, _) -> do
+          let profile = root </> T.unpack (spHash generation)
+              onOlder args = nn (["profile"] ++ args ++ ["--store", storeArg, "--profile", profile])
+          Dir.createDirectoryLink (inStore generation) profile
+          removedGamma <- onOlder ["remove", "gamma"]
+          addedWorld <- onOlder ["add", inStore world]
+          written <- readIfThere (profile </> "manifest.json")
+          programs <- traverse (\name -> Dir.doesPathExist (profile </> "bin" </> name)) ["gamma", "delta", "world"]
+          pure (removedGamma, addedWorld, written, programs)
         let jsonOf paths = "{\"elements\":{" <> T.intercalate "," paths <> "},\"version\":3}"
             elementJson name priority paths = "\"" <> name <> "\":{\"active\":true,\"priority\":" <> T.pack (show (priority :: Int)) <> ",\"storePaths\":[" <> T.intercalate "," ["\"" <> path <> "\"" | path <- paths] <> "]}"
             builtPaths = case builtJson of
@@ -531,7 +559,14 @@ testProfileCLI = withTestShell $ \shell -> do
               runTest "the next collection drops the deleted generations' records in upstream's line and deletes what only they kept"
                 $ succeeded swept
                 $ assertEqual "stale records" [1, 2, 3] [n | n <- [1, 2, 3 :: Int], any (staleRecordOf n) (stderrLines swept)]
-                  `andThen` assertEqual "beta deleted, alpha kept" (True, True) (betaSwept, alphaKept)
+                  `andThen` assertEqual "beta deleted, alpha kept" (True, True) (betaSwept, alphaKept),
+              runTest "a profile of version 1 or 2 is changed, a flake's package taken off by the name its flake gives it, and its manifest is written as version 3" $
+                let changed (removedGamma, addedWorld, written, programs) =
+                      succeeded removedGamma . succeeded addedWorld $
+                        assertEqual "removed" ["removing 'flake:nixpkgs#packages.x86_64-linux.gamma'", "removed 1 packages, kept 1 packages"] (stderrLines removedGamma)
+                          `andThen` assertEqual "manifest" (Just (TE.encodeUtf8 (jsonOf ["\"tool\":" <> deltaTool "Url", elementJson "world" 5 [canonical world]]))) written
+                          `andThen` assertEqual "bin/gamma, bin/delta, bin/world" [False, True, True] programs
+                 in foldr (andThen . changed) Pass olderChanged
             ]
 
 -- ---------------------------------------------------------------------------
