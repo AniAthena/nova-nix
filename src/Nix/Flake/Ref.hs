@@ -17,6 +17,7 @@ module Nix.Flake.Ref
     -- * Reading and writing
     parseFlakeRefWithFragment,
     parseFlakeRef,
+    parseInputFlakeRef,
     flakeRefFromAttrs,
     flakeRefAttrs,
     flakeRefToString,
@@ -64,17 +65,40 @@ data FlakeRef = FlakeRef
 -- plain @file:@ URL names a tarball; a search path entry's may name a
 -- file ('AllowFile').
 parseFlakeRefWithFragment :: InputContext -> TreeRequirement -> ByteString -> Checked (FlakeRef, ByteString)
-parseFlakeRefWithFragment ctx tree ref =
+parseFlakeRefWithFragment = parseReference RefuseRelative
+
+-- | What a path that is not absolute is as a flake reference.
+data RelativePath
+  = -- | No reference: there is no directory to read it from.
+    RefuseRelative
+  | -- | A @path@ input that keeps it as it is, to be read from the
+    -- directory of the flake that names it.
+    KeepRelative
+
+-- | 'parseFlakeRefWithFragment', given what a relative path is.
+parseReference :: RelativePath -> InputContext -> TreeRequirement -> ByteString -> Checked (FlakeRef, ByteString)
+parseReference relative ctx tree ref =
   refSpelling (icPathRules ctx) ref >>= \case
     SpelledUrl url -> flakeRefFromUrl ctx tree url
     SpelledPath spelled
       | isAbsoluteHostPath (icPathRules ctx) (spelledPath spelled) -> flakeRefFromUrl ctx tree (pathSpellingUrl (icPathRules ctx) spelled)
+      | KeepRelative <- relative -> flakeRefFromUrl ctx tree (pathSpellingUrl (icPathRules ctx) spelled) {urlAuthority = Nothing}
       | otherwise -> refuse ("flake reference '" <> bytesToTextLossy ref <> "' is not an absolute path")
 
 -- | Read a flake reference that has no fragment.
 parseFlakeRef :: InputContext -> TreeRequirement -> ByteString -> Checked FlakeRef
-parseFlakeRef ctx tree ref = do
-  (flakeRef, fragment) <- parseFlakeRefWithFragment ctx tree ref
+parseFlakeRef = parseWithoutFragment RefuseRelative
+
+-- | Read the reference a flake gives for an input of its own, which may
+-- be a relative path: a @path@ input whose path is relative, to be read
+-- from the flake's directory.
+parseInputFlakeRef :: InputContext -> TreeRequirement -> ByteString -> Checked FlakeRef
+parseInputFlakeRef = parseWithoutFragment KeepRelative
+
+-- | 'parseReference' of a reference that has no fragment.
+parseWithoutFragment :: RelativePath -> InputContext -> TreeRequirement -> ByteString -> Checked FlakeRef
+parseWithoutFragment relative ctx tree ref = do
+  (flakeRef, fragment) <- parseReference relative ctx tree ref
   if BS.null fragment
     then pure flakeRef
     else refuse ("unexpected fragment '" <> bytesToTextLossy fragment <> "' in flake reference '" <> bytesToTextLossy ref <> "'")
