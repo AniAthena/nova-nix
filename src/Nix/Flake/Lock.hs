@@ -12,6 +12,7 @@
 -- equal exactly when the same file is written for both.
 module Nix.Flake.Lock
   ( -- * Lock files
+    lockFileName,
     LockFile,
     lockInputs,
     lockNodes,
@@ -63,7 +64,7 @@ import Data.Time (showGregorian, utctDay)
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Nix.ErrorText (escapedControls)
 import Nix.Fetch.Attrs (AttrValue (..), attrsFromJson, attrsJsonText, maybeIntAttr)
-import Nix.Fetch.Input (Input (..), InputContext (..), inputLocked, inputNarHash, inputRelativePath)
+import Nix.Fetch.Input (Input (..), InputContext (..), finalAttr, inputLocked, inputNarHash, inputRelativePath, notFinalInput)
 import Nix.Fetch.Url (Checked, bytesToTextLossy, refuse, warn)
 import Nix.Flake.Ref (FlakeRef (..), flakeRefAttrs, flakeRefFromAttrs, flakeRefToString)
 import Nix.Json (Json (..), documentVersion, jsonAsArray, jsonAsBool, jsonAsText, jsonItems, jsonMembers, parseJsonBytes, refusalText, renderIndentedJson, utf8Text, versionMember)
@@ -72,6 +73,10 @@ import Nix.Logger (ansiBold, ansiGreen, ansiNormal, ansiRed)
 -- ---------------------------------------------------------------------------
 -- Lock files
 -- ---------------------------------------------------------------------------
+
+-- | The name of a lock file, which is beside the @flake.nix@.
+lockFileName :: Text
+lockFileName = "flake.lock"
 
 -- | A lock file: the inputs of its root, which is the flake it locks, and
 -- every node they lead to.  Only 'unfoldLockFile' makes one, so a key it
@@ -154,8 +159,8 @@ emptyLockFile = LockFile Map.empty Map.empty
 -- inputs lead to, and the inputs of a node in the order of their names.  How
 -- many nodes there are is for the identities to say: where each path is one of
 -- its own, a graph whose nodes each lead twice to the next unfolds to twice as
--- many at every step.  A locked reference loses the mark that says it is final, which the file does
--- not have.
+-- many at every step.  A locked reference loses the mark that says it is
+-- final, which the file does not have.
 unfoldLockFile ::
   (Monad m, Ord identity) =>
   (seed -> identity) ->
@@ -174,8 +179,8 @@ unfoldLockFile identity unfold rootInputs = do
       key <- state (meet name (identity seed))
       node <- lift (unfold seed)
       inputs <- follow (nodeInputs node)
-      key <$ modify' (\walk -> walk {walkNodes = Map.insert key node {nodeLocked = unmarked (nodeLocked node), nodeInputs = inputs} (walkNodes walk)})
-    unmarked ref = ref {flakeInput = (flakeInput ref) {inputAttrs = Map.delete finalAttr (inputAttrs (flakeInput ref))}}
+      key <$ modify' (\walk -> walk {walkNodes = Map.insert key node {nodeLocked = notFinal (nodeLocked node), nodeInputs = inputs} (walkNodes walk)})
+    notFinal ref = ref {flakeInput = notFinalInput (flakeInput ref)}
 
 -- | What a walk over a graph has found so far.
 data Walk identity = Walk
@@ -213,21 +218,17 @@ meet name identity walk
 rootKey :: Text
 rootKey = "root"
 
--- | The attribute upstream marks an input with once nothing is left to find
--- out about it, and leaves out of a lock file.
-finalAttr :: Text
-finalAttr = "__final"
-
 -- ---------------------------------------------------------------------------
 -- Reading
 -- ---------------------------------------------------------------------------
 
 -- | The members of a lock file, and of each of its nodes.
-nodesMember, rootMember, inputsMember, lockedMember, originalMember, flakeMember, parentMember :: Text
+nodesMember, rootMember, inputsMember, lockedMember, infoMember, originalMember, flakeMember, parentMember :: Text
 nodesMember = "nodes"
 rootMember = "root"
 inputsMember = "inputs"
 lockedMember = "locked"
+infoMember = "info"
 originalMember = "original"
 flakeMember = "flake"
 parentMember = "parent"
@@ -282,7 +283,7 @@ readPath value = InputPath <$> (jsonAsArray value >>= traverse jsonAsText)
 -- | A node other than the root, given the root's key.
 readNode :: InputContext -> Text -> Json -> Checked (LockedNode WrittenKey)
 readNode ctx root node = do
-  locked <- reference lockedMember (foundMember "info" node)
+  locked <- reference lockedMember (foundMember infoMember node)
   original <- reference originalMember Nothing
   isFlake <- maybe (pure True) (converted . jsonAsBool) (foundMember flakeMember node)
   parent <- maybe (pure Nothing) optionalPath (foundMember parentMember node)

@@ -41,6 +41,7 @@ module Nix.Fetch.Input
     -- * Final inputs
     isFinalInput,
     finalInput,
+    finalAttr,
     notFinalInput,
     heldToFinal,
 
