@@ -21,16 +21,18 @@ import Nix.Cli.Args (CliOpts (..))
 import Nix.Cli.Locking (LockFlag (..), Locker (..))
 import Nix.Cli.Registry (RegistryAccess (..))
 import Nix.Cli.RegistryFlag (RegistryFlag (..))
-import Nix.Config (NixConfig)
+import Nix.Config (NixConfig (..))
 import Nix.Eval (MonadEval (..), inputStep)
-import Nix.Eval.IO (EvalIO, readUrl)
+import Nix.Eval.IO (EvalIO, readKeptUrl)
 import Nix.Fetch.Attrs (AttrValue (..))
+import Nix.Fetch.CacheHome (lazyDownloadCache)
 import Nix.Fetch.Input (Scheme (..), schemeName)
 import Nix.Flake.Callable (CallableFlake (..))
 import Nix.Flake.Directory (FlakeSearch (..))
 import Nix.Flake.Lock (FoundNode (..), InputPath (..), LockFile, findInput, lockInputs, nodeLocked)
 import Nix.Flake.Ref (flakeRefFromAttrs)
 import Nix.Flake.Registry (RegistryEntry, registryEntry)
+import Nix.Profile.Generation (readHome)
 import Nix.Substituter (OpeningScope)
 
 -- | The command line with the registry entries its flags come to.  Each flag
@@ -61,12 +63,13 @@ registryAccess opts config chosenStore = do
   logger <- cliLogger
   (user, _) <- flakeRegistryFiles
   sources <- flakeRegistrySources opts config
+  cache <- lazyDownloadCache logger (ncTarballTtl config) (readHome logger)
   pure
     RegistryAccess
       { raContext = commandInputContext config,
         raUserRegistry = user,
         raSources = sources,
-        raDownload = \url -> chosenStore >>= \store -> readUrl logger (settingsTransferPolicy config) (commandStoreDir store) url,
+        raDownload = \url -> chosenStore >>= \store -> readKeptUrl logger (settingsTransferPolicy config) cache (commandStoreDir store) url,
         raLogger = logger,
         raPrint = toStdout . TIO.putStrLn
       }
