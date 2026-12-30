@@ -213,6 +213,7 @@ import Nix.Eval.Policy
     WalkStop (..),
     allowPathIn,
     bytesComponents,
+    directoryExpression,
     fileUrlPath,
     followExprLinks,
     forbiddenPathMessage,
@@ -257,6 +258,7 @@ import Nix.Eval.SourceError
     unsearchedMessage,
   )
 import Nix.Eval.SourceFile (readRegularFile)
+import Nix.Eval.TreePath (readTreeTarget)
 import Nix.Eval.Types
   ( AttrSet (..),
     Env (..),
@@ -1642,6 +1644,11 @@ instance MonadEval EvalIO where
 
   importFile rawPath = importedDerivation rawPath >>= maybe (importSource rawPath) pure
 
+  treeLinkAt path = do
+    accessPathDirect path
+    located <- EvalIO (asks (TE.encodeUtf8 . (`locatedPath` path)))
+    fromMaybe NoLink <$> statWalked (hostLinkAs (readTreeTarget hostPathRules)) located
+
   -- Upstream's getEnv answers empty under either setting
   -- (@prim_getEnv@: @restrictEval || pureEval ? "" : getEnv(name)@).
   -- The read cannot throw, so it needs no wrapIO.
@@ -2899,11 +2906,15 @@ hostLstat = entryIsLink
 -- follows lets Windows resolve it, as it does a volume mount point
 -- ('readTarget') and as a POSIX read crosses a mount.
 hostLink :: OP.OsPath -> IO (Maybe LinkRead)
-hostLink path =
+hostLink = hostLinkAs (readTarget hostPathRules)
+
+-- | 'hostLink', given what to make of a link's target.
+hostLinkAs :: (Maybe BS.ByteString -> LinkRead) -> OP.OsPath -> IO (Maybe LinkRead)
+hostLinkAs target path =
   hostLstat path >>= \case
     Nothing -> pure Nothing
     Just False -> pure (Just NoLink)
-    Just True -> Just <$> (readTarget hostPathRules . hostPathBytes <$> OsDir.getSymbolicLinkTarget path) `catch` otherKind
+    Just True -> Just <$> (target . hostPathBytes <$> OsDir.getSymbolicLinkTarget path) `catch` otherKind
   where
     otherKind err
       | otherReparsePoint err = pure NoLink
@@ -3195,7 +3206,7 @@ resolveImportTarget baseDir givenPath = do
   ExprPath named found <- either (throwEvalError . tooManyLinks) pure followed
   isDirectory <- walkedHolds Dir.doesDirectoryExist found
   -- Joined as components are, so the root's file is /default.nix.
-  let target = if isDirectory then joinUnder hostPathRules (bytesComponents named ++ ["default.nix"]) else named
+  let target = if isDirectory then joinUnder hostPathRules (bytesComponents named ++ [TE.encodeUtf8 directoryExpression]) else named
   ImportTarget target (importTargetPath (bytesToTextLossy target)) <$ accessWalked target
   where
     directoryAbove above = accessWalked above >> (either absurd id <$> walkLinks ResolveFull neverRefused above)
