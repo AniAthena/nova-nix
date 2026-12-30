@@ -423,6 +423,7 @@ import Test.FetchCache
   )
 import Test.Fetchzip (testFetchzipBuild, testFetchzipRoot)
 import Test.FileRead (testFileRead)
+import Test.FlakeLock (testLockFileReading)
 import Test.FlakeTarget (testFlakeAttributes, testFlakeDirectories, testSuggestions)
 import Test.GetDrvs (testDerivedTargets, testDerivedTargetsIO, testGetDrvs, testGetDrvsIO)
 import Test.Harness (evalChild, evalChildFlag, inTestSession, inTestSessionUnder, purePolicy)
@@ -937,6 +938,7 @@ runSuite = do
           testFlakeDirectories,
           testFlakeAttributes,
           testSuggestions,
+          testLockFileReading,
           testTarReader,
           testTarSink,
           testTarTimes,
