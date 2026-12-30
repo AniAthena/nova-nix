@@ -701,6 +701,7 @@ executable nova-nix
     Command.Locking
     Command.NamedFlake
     Command.Profile
+    Command.ProfileUpgrade
     Command.Registries
     Command.Session
     Command.Target
