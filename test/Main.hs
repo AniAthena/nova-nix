@@ -425,10 +425,18 @@ import Test.Fetchzip (testFetchzipBuild, testFetchzipRoot)
 import Test.FileRead (testFileRead)
 import Test.FileWrite (testFileWrite)
 import Test.Flake (testCallFlake, testFlakeFiles, testFlakeTree, testGetFlake)
+import Test.FlakeCli
+  ( testFlakeArguments,
+    testFlakeBuildCLI,
+    testFlakeEvalCLI,
+    testFlakeInputsCLI,
+    testFlakeSettingsCLI,
+    testFlakeShellCLI,
+  )
 import Test.FlakeInstallable (testFlakeInstallables)
 import Test.FlakeLock (testLockFileChanges, testLockFileInputs, testLockFileReading, testLockFileWriting)
 import Test.FlakeLocking (testLockPlan, testLockWalk)
-import Test.FlakeSettings (testFlakeSettings)
+import Test.FlakeSettings (testFlakeQuestions, testFlakeSettings)
 import Test.FlakeTarget (testFlakeAttributes, testFlakeDirectories, testFlakeLook, testSuggestions)
 import Test.GetDrvs (testDerivedTargets, testDerivedTargetsIO, testGetDrvs, testGetDrvsIO)
 import Test.Harness (evalChild, evalChildFlag, inTestSession, inTestSessionUnder, purePolicy)
@@ -957,7 +965,14 @@ runSuite = do
           testFlakeDirectories,
           testFlakeLook,
           testFlakeInstallables,
+          testFlakeArguments,
           testFlakeSettings,
+          testFlakeQuestions,
+          testFlakeEvalCLI,
+          testFlakeInputsCLI,
+          testFlakeBuildCLI,
+          testFlakeShellCLI,
+          testFlakeSettingsCLI,
           testFlakeAttributes,
           testSuggestions,
           testTarReader,
