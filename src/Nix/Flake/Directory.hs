@@ -26,6 +26,7 @@ module Nix.Flake.Directory
     FlakeSearch (..),
     Remark (..),
     parseFlakeRefIn,
+    flakeFileName,
   )
 where
 
@@ -239,7 +240,7 @@ inRepository ref spelled (repository, below) = do
         urlFragment = spelledFragment spelled
       }
 
--- | A flake's file.
+-- | The name of the file that makes a directory a flake.
 flakeFileName :: ByteString
 flakeFileName = "flake.nix"
 
