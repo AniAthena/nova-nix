@@ -419,6 +419,7 @@ import Test.FetchCache
     testFetchCacheExpiry,
     testFetchCacheHome,
     testFetchCacheStorage,
+    testFetchKept,
     testFetchRecordIO,
   )
 import Test.Fetchzip (testFetchzipBuild, testFetchzipRoot)
@@ -903,6 +904,7 @@ runSuite = do
           testFetchCacheExpiry,
           testFetchCacheEntries,
           testFetchCacheStorage,
+          testFetchKept,
           testFetchCacheHome,
           testFetchRecordIO,
           testSubstituter,
