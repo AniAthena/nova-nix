@@ -349,6 +349,16 @@ that starts a process as any account. [Who builds as a
 slot](../reference/windows-sandbox.md#who-builds-as-a-slot) says what a
 service whose token lacks one of the two privileges does.
 
+### Reading a flake reference
+
+A path that leads through a loop of symlinks is refused with the path in the
+message. Upstream writes there what was left of it to follow, often nothing.
+
+An attribute is looked for in several places, such as `packages` and
+`legacyPackages`. An evaluation that fails on the way to one of them fails the
+command, also where another has the attribute. Upstream passes over a type
+error there, as if that place did not have it.
+
 ### Fetching a Git work tree
 
 `builtins.fetchGit` of a local repository named with neither a ref nor a
@@ -555,10 +565,44 @@ passed to its outputs as upstream passes them. These differ:
 - a lock file with an entry that leads back to itself is refused, where upstream
   runs out of stack
 
+### A flake as a target
+
+A target names a flake where it holds a `#` or starts as only a flake reference
+does, such as `github:`. Any other target is a file or a directory, as it is to
+`nix-build`, where the `nix` commands read it as a flake reference: `build .` is
+the directory's `default.nix`, and `build '.#'` its flake. With no target `eval`,
+`instantiate`, `build`, `bundle` and `trust` read the `default.nix`, and
+`develop`, `print-dev-env`, `derivation show` and `profile add` the flake.
+
+A flake is evaluated as the `nix` commands evaluate one, and these differ:
+
+- `build` prints the path of each output it built, as it does for a file, where
+  `nix build` prints them only with `--print-out-paths`
+- a flake whose `flake.lock` does not lock every input is refused, with what
+  would have to change, since nova-nix does not write a lock file
+- `develop` starts the `bash` on `PATH` and not one from the flake's nixpkgs
+
+The settings a flake asks for in its `nixConfig` can give it the user's rights,
+so these are stricter than upstream's:
+
+- a control character, or one that does not show, is written as an escape such as
+  `\x{1b}` in the question whether a setting is allowed. Upstream prints it as
+  it is, so a flake can hide what it asks for
+- a question is asked only where both standard input and standard error are a
+  terminal, so an answer cannot be piped in
+- `flake-registry` is asked about like any other setting, since it says which
+  flake a name leads to. Upstream uses it without asking
+- each setting is asked about by itself. Upstream asks about none that follows
+  `accept-flake-config = true` once the user has allowed that
+- `--pure-eval`, `--restrict-eval` and `--no-allow-import-from-derivation` hold
+  whatever the flake asks for, and no flake turns pure evaluation off or changes
+  the store that the command uses
+- `trusted-settings.json`, which keeps the answers, is not read from a relative
+  `NIX_DATA_HOME` or `XDG_DATA_HOME`, which would be a directory of the flake's
+
 ### What nova-nix does not implement
 
-- The flake commands and naming a flake as a target, `nix-shell` and `nix-env`,
-  and `nix profile upgrade`. A flake is evaluated with `builtins.getFlake`.
+- The flake commands, `nix-shell` and `nix-env`, and `nix profile upgrade`.
 - `builtins.fetchMercurial`, and the Mercurial inputs of `builtins.fetchTree`
   and of flakes.
 - The checks of a build's outputs ([Builds](#builds)).
@@ -572,8 +616,9 @@ passed to its outputs as upstream passes them. These differ:
   account.
 - The system call filter on Linux for processors other than x86, ARM and
   64-bit RISC-V. A build there is refused unless `filter-syscalls` is off.
-- A URL as a target. A target is a file, a directory, a `<NAME>` the search
-  path finds, `-` for standard input, or an expression given with `--expr`.
+- A plain URL as a target. A target is an output of a flake, a file, a
+  directory, a `<NAME>` the search path finds, `-` for standard input, or an
+  expression given with `--expr`.
 - Automatic garbage collection, roots for the files a running program has open,
   and `keep-derivations` and `keep-outputs`: a collection deletes the `.drv` of
   an output it keeps, unless a live path refers to it.

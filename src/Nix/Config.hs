@@ -190,6 +190,7 @@ module Nix.Config
     parseSecondsSetting,
     parseSecondsFlag,
     applyAssignment,
+    applyWithWarnings,
     resolveConfig,
     resolveConfigWarnings,
   )
@@ -348,6 +349,9 @@ data NixConfig = NixConfig
     -- | Upstream's @use-registries@: whether a flake reference is looked up in
     -- the flake registries.
     ncUseRegistries :: !Bool,
+    -- | Upstream's @accept-flake-config@: whether the settings a flake asks
+    -- for are used without asking ("Nix.Flake.Settings").
+    ncAcceptFlakeConfig :: !Bool,
     -- | Upstream's @allowed-impure-host-deps@, as bytes.  Its default is
     -- macOS's alone, the caller's to apply.
     ncAllowedImpureHostDeps :: !StringSetValue,
@@ -502,6 +506,7 @@ defaultNixConfigFor host =
       ncBashPromptSuffix = "",
       ncFlakeRegistry = defaultFlakeRegistry,
       ncUseRegistries = True,
+      ncAcceptFlakeConfig = False,
       ncAllowedImpureHostDeps = StringSetValue KeepsDefault Set.empty,
       ncDarwinLogSandboxViolations = False,
       ncExtraPlatforms = StringSetValue KeepsDefault Set.empty,
@@ -1303,6 +1308,7 @@ resolveName name = case baseSetting name of
       | n == buildUsersGroupKey = Just (BytesSetting BuildUsersGroupField)
       | n == storeKey = Just (BytesSetting StoreField)
       | n == useXdgBaseDirectoriesKey = Just (BoolSetting UseXdgBaseDirectoriesField)
+      | n == acceptFlakeConfigKey = Just (BoolSetting AcceptFlakeConfigField)
       | n == bashPromptKey = Just (BytesSetting BashPromptField)
       | n == bashPromptPrefixKey = Just (BytesSetting BashPromptPrefixField)
       | n == bashPromptSuffixKey = Just (BytesSetting BashPromptSuffixField)
@@ -1367,6 +1373,7 @@ data BoolField
   | FilterSyscallsField
   | AllowNewPrivilegesField
   | UseXdgBaseDirectoriesField
+  | AcceptFlakeConfigField
   | DarwinLogSandboxViolationsField
   | KeepFailedField
   | AutoOptimiseStoreField
@@ -1547,6 +1554,7 @@ boolFieldKey RequireDropGroupsField = requireDropGroupsKey
 boolFieldKey FilterSyscallsField = filterSyscallsKey
 boolFieldKey AllowNewPrivilegesField = allowNewPrivilegesKey
 boolFieldKey UseXdgBaseDirectoriesField = useXdgBaseDirectoriesKey
+boolFieldKey AcceptFlakeConfigField = acceptFlakeConfigKey
 boolFieldKey DarwinLogSandboxViolationsField = darwinLogSandboxViolationsKey
 boolFieldKey KeepFailedField = keepFailedKey
 boolFieldKey AutoOptimiseStoreField = autoOptimiseStoreKey
@@ -1571,6 +1579,7 @@ getBool RequireDropGroupsField = ncRequireDropSupplementaryGroups
 getBool FilterSyscallsField = Just . ncFilterSyscalls
 getBool AllowNewPrivilegesField = Just . ncAllowNewPrivileges
 getBool UseXdgBaseDirectoriesField = Just . ncUseXdgBaseDirectories
+getBool AcceptFlakeConfigField = Just . ncAcceptFlakeConfig
 getBool DarwinLogSandboxViolationsField = Just . ncDarwinLogSandboxViolations
 getBool KeepFailedField = Just . ncKeepFailed
 getBool AutoOptimiseStoreField = Just . ncAutoOptimiseStore
@@ -1593,6 +1602,7 @@ setBool RequireDropGroupsField v config = config {ncRequireDropSupplementaryGrou
 setBool FilterSyscallsField v config = config {ncFilterSyscalls = v}
 setBool AllowNewPrivilegesField v config = config {ncAllowNewPrivileges = v}
 setBool UseXdgBaseDirectoriesField v config = config {ncUseXdgBaseDirectories = v}
+setBool AcceptFlakeConfigField v config = config {ncAcceptFlakeConfig = v}
 setBool DarwinLogSandboxViolationsField v config = config {ncDarwinLogSandboxViolations = v}
 setBool KeepFailedField v config = config {ncKeepFailed = v}
 setBool AutoOptimiseStoreField v config = config {ncAutoOptimiseStore = v}
@@ -1672,7 +1682,8 @@ resolveConfigWarnings = applyWithWarnings defaultNixConfig
 
 -- | Apply assignments onto a configuration in order, with the warnings
 -- each gives ('resolveConfigWarnings').  The settings a feature gates so
--- far are @flake-registry@ and @use-registries@, which @flakes@ gates.
+-- far are @flake-registry@, @use-registries@ and @accept-flake-config@,
+-- which @flakes@ gates.
 applyWithWarnings :: NixConfig -> [ConfigAssignment] -> ([Text], Either Text NixConfig)
 applyWithWarnings config [] = ([], Right config)
 applyWithWarnings config (assignment@(ConfigAssignment name value) : rest) = case resolveName name of
@@ -1688,6 +1699,7 @@ applyWithWarnings config (assignment@(ConfigAssignment name value) : rest) = cas
     ofFlakes = \case
       BytesSetting FlakeRegistryField -> Just flakeRegistryKey
       BoolSetting UseRegistriesField -> Just useRegistriesKey
+      BoolSetting AcceptFlakeConfigField -> Just acceptFlakeConfigKey
       _ -> Nothing
     ignored key feature = "Ignoring setting '" <> TE.decodeUtf8 key <> "' because experimental feature '" <> featureName feature <> "' is not enabled"
 
@@ -1901,6 +1913,7 @@ boolCarriage RequireDropGroupsField = Sent (EverySystemBut [windowsOs])
 boolCarriage FilterSyscallsField = Sent (OnlySystems [linuxOs])
 boolCarriage AllowNewPrivilegesField = Sent (OnlySystems [linuxOs])
 boolCarriage UseXdgBaseDirectoriesField = ClientsOwn
+boolCarriage AcceptFlakeConfigField = ClientsOwn
 boolCarriage DarwinLogSandboxViolationsField = Sent (OnlySystems [darwinOs])
 boolCarriage KeepFailedField = InOptions
 boolCarriage AutoOptimiseStoreField = everySystem
@@ -2124,6 +2137,10 @@ flakeRegistryKey = "flake-registry"
 
 useRegistriesKey :: ByteString
 useRegistriesKey = "use-registries"
+
+-- | Whether the settings a flake asks for are used without asking.
+acceptFlakeConfigKey :: ByteString
+acceptFlakeConfigKey = "accept-flake-config"
 
 -- | Upstream's default @flake-registry@ (2.24.14 and 2.36.0).
 defaultFlakeRegistry :: ByteString
