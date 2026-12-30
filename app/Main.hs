@@ -146,7 +146,6 @@ import Nix.Cli.Missing (missingLines)
 import Nix.Cli.Reference
   ( SystemConfDirSource (..),
     helpLines,
-    renderIndentedJson,
     systemConfDirSource,
   )
 import Nix.Cli.Release
@@ -373,7 +372,7 @@ import Nix.Host (Host (..), currentHost)
 import Nix.HostPath (hostPathFromBytes, hostPathText)
 import Nix.Init (InitOptions (..), initProject, initialisedLines, novaPkgs, setCommit)
 import Nix.Init.Recipe (definition)
-import Nix.Json (Json, renderJson)
+import Nix.Json (Json, renderIndentedJson, renderJson)
 import Nix.Key
   ( generateSecretKey,
     keyRefusalMessage,
