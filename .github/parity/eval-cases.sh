@@ -3323,6 +3323,23 @@ emptyTree=$(git -C "$fixture/misnamed.git" hash-object -t tree -w --stdin </dev/
 otherCommit=$(git -C "$fixture/misnamed.git" -c user.name=parity -c user.email=parity@localhost commit-tree -p "$fetchedRev" -m other "$emptyTree")
 git -C "$fixture/misnamed.git" update-ref "refs/heads/$fetchedRev" "$otherCommit"
 withNovaStore checkValue "fetchGit takes a rev for the commit it names where a branch of its name is at another" "let r = builtins.fetchGit { url = \"$fixture/misnamed.git\"; rev = \"$fetchedRev\"; allRefs = true; }; in [ r.rev r.narHash ]"
+# A branch can have any name Git takes for a ref.  One the repository does
+# not have, and a revision it does not, are refused in the words of the
+# library upstream reads the repository with, whose error's class the
+# releases from 2.34 on name.
+git -C "$fixture/misnamed.git" update-ref 'refs/heads/a#b' "$otherCommit"
+withNovaStore checkValue "fetchGit takes a branch whose name holds a number sign" "(builtins.fetchGit { url = \"$fixture/misnamed.git\"; ref = \"a#b\"; }).rev"
+if upstreamAtLeast 2.34.0; then
+  refused "fetchGit refuses a ref the repository does not have" "builtins.fetchGit { url = \"$fixture/repo\"; ref = \"absent\"; }" "'git+file://$fixture/repo?exportIgnore=1&ref=absent'"
+  refused "fetchGit refuses a revision the repository does not have" "builtins.fetchGit { url = \"$fixture/repo\"; rev = \"0123456789abcdef0123456789abcdef01234567\"; }"
+fi
+# A shallow clone does not say how many revisions there are, which only
+# asking for the count fails for.
+if upstreamAtLeast 2.36.0; then
+  git clone --quiet --depth 1 --branch 'a#b' "file://$fixture/misnamed.git" "$fixture/shallow"
+  withNovaStore checkValue "fetchGit takes a shallow clone" "(builtins.fetchGit \"$fixture/shallow\").outPath"
+  refused "fetchGit has no revCount for a shallow clone" "(builtins.fetchGit \"$fixture/shallow\").revCount"
+fi
 withNovaStore checkValue "fetchGit takes exportIgnore" "(builtins.fetchGit { url = \"$fixture/repo\"; exportIgnore = false; }).outPath"
 refused "fetchGit refuses exportIgnore with submodules, under the line naming the input" "builtins.fetchGit { url = \"$fixture/repo\"; exportIgnore = true; submodules = true; }" "'git+file://$fixture/repo?exportIgnore=1&submodules=1'"
 # A file URL with a relative path names the repository there under the
