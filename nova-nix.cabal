@@ -232,6 +232,8 @@ library
     Nix.Flake.Lock.Write
     Nix.Flake.Look
     Nix.Flake.Open
+    Nix.Flake.Check
+    Nix.Flake.Output
     Nix.Flake.Ref
     Nix.Flake.Registry
     Nix.Flake.Settings
@@ -802,6 +804,7 @@ test-suite nova-nix-test
     Test.FlakeLocking
     Test.FlakeSettings
     Test.FlakeTarget
+    Test.FlakeOutputs
     Test.GetDrvs
     Test.Harness
     Test.Init
