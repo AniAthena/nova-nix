@@ -20,19 +20,30 @@ name: Parity
 # upstream's adds do, directly and through upstream's daemon, that
 # `derivation show` prints the JSON upstream's does, that `print-dev-env`
 # and `develop` capture, print and enter the build environment of a
-# derivation as upstream's do, that a flake: entry of the search path which
-# carries a narHash is answered as upstream answers it, or as its case says
-# where nova-nix differs, and, on the row of the Nix the package set holds
-# itself to, that both evaluators print the same derivation graph for the
-# package set that .github/nova-pkgs.json locks and find its fetchurl to have
-# the identity of upstream's <nix/fetchurl.nix>.
+# derivation as upstream's do, and, on the row of the Nix the package set
+# holds itself to, that both evaluators print the same derivation graph for
+# the package set that .github/nova-pkgs.json locks and find its fetchurl
+# to have the identity of upstream's <nix/fetchurl.nix>.
 #
 # Linux-only on purpose: it is the one place a real Nix exists to diff
 # against.  The "runs natively on Windows" claim is proven separately by the
 # Windows build job; this job proves the evaluation it does is correct.
 
 on:
+  # A run started by hand may be of the flake cases alone, which is how a
+  # stage of flakes is held to upstream while it is written, or may only
+  # record what upstream answers them, for work on a machine that has no
+  # upstream Nix.
   workflow_dispatch:
+    inputs:
+      flake-groups:
+        description: "Run these groups of .github/parity/flake-cases.sh and no other case, separated by spaces: fetch eval name lock commands nixpkgs"
+        type: string
+        default: ""
+      flake-answers:
+        description: "Record upstream's answers to the flake cases, of those groups or of all, and build no nova-nix"
+        type: boolean
+        default: false
   # Reusable: the publish workflow runs this on the exact tagged commit,
   # so nothing reaches Hackage without the drvPath oracle passing there.
   workflow_call:
@@ -68,7 +79,8 @@ jobs:
     # run tested, here as in ci.yml, so the rows skip it.  A push by anyone
     # else reaches main untested and runs them.  A draft pull request runs
     # none (the gate's comment says why its Parity check fails instead).
-    if: ${{ !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') && !github.event.pull_request.draft }}
+    # Nor does a run that only records upstream's answers.
+    if: ${{ !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') && !github.event.pull_request.draft && !inputs.flake-answers }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -111,6 +123,10 @@ jobs:
     env:
       NIX_VERSION: ${{ matrix.nix }}
       NIXPKGS_REV: ${{ matrix.rev }}
+      # The groups of flake cases to compare: those a run started by hand
+      # names, which skips every other case, or those nova-nix holds to,
+      # which are none yet.  A stage of flakes adds its group here.
+      FLAKE_GROUPS: ${{ inputs.flake-groups || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -220,6 +236,7 @@ jobs:
       # fetchgit case fetches a pinned rev from GitHub during evaluation,
       # the host this job already depends on for the checkout and nixpkgs.
       - name: drvPath cases vs upstream Nix
+        if: ${{ !inputs.flake-groups }}
         run: .github/parity/drvpath-cases.sh
 
       # The drvPath cases agree or they do not; what they cannot do is say
@@ -229,7 +246,7 @@ jobs:
       # rather than as a hash that is off by everything.  It runs when the
       # drvPath cases fail, which is when it is needed.
       - name: Evaluation case set vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/eval-cases.sh
 
       # What a program can observe of `derivation`, which nova-nix defines
@@ -238,7 +255,7 @@ jobs:
       # cases fail too, since a wrapper that differs fails those first and
       # this names how.
       - name: derivation probes vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/derivation-cases.sh
 
       # The lines `instantiate` and `nix-instantiate` print for each case:
@@ -246,7 +263,7 @@ jobs:
       # found, and which output each stands for.  The cases read nothing of
       # the nixpkgs tree, so it runs whatever the evaluator cases found.
       - name: instantiate vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/instantiate-cases.sh
 
       # The JSON of each case's derivation alone and with its closure, and
@@ -257,14 +274,14 @@ jobs:
       # expressions both refuse.  It runs whatever the evaluator cases
       # found, on the rows whose Nix prints the format nova-nix does.
       - name: derivation show vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.derivation-show }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups && matrix.derivation-show }}
         run: .github/parity/derivation-show-cases.sh
 
       # The package set at the revision .github/nova-pkgs.json locks, fetched
       # by the executable just built, for the check below.
       - name: Fetch the locked package set
         id: package-set
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.package-set }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups && matrix.package-set }}
         run: |
           set -euo pipefail
           bash .github/nova-pkgs/fetch.sh "$NOVA_NIX_BIN" "$RUNNER_TEMP/pkgs-store" "$RUNNER_TEMP/nova-pkgs"
@@ -282,7 +299,7 @@ jobs:
       # build would take.  It reads nothing of the nixpkgs tree, so it runs
       # whatever the evaluator cases found.
       - name: Builds vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/build-cases.sh
 
       # Builds that fail, by both, compared by the status each exits with and
@@ -293,7 +310,7 @@ jobs:
       # nothing of the nixpkgs tree, so it runs whatever the evaluator cases
       # found.
       - name: Failed builds' statuses vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/status-cases.sh
 
       # The same source paths, and then a derivation whose builder fails, in
@@ -309,7 +326,7 @@ jobs:
       # both, each run as this user in a store of its own.  It reads nothing
       # of the nixpkgs tree, so it runs whatever the evaluator cases found.
       - name: Garbage collection vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/gc-cases.sh
 
       # A file:// cache that nova-nix pushes, signed with a key made for the
@@ -326,7 +343,7 @@ jobs:
       # not read, which both must refuse alike.  It reads nothing of the
       # nixpkgs tree, so it runs whatever the evaluator cases found.
       - name: Upstream substitutes from a cache nova-nix pushes
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/push-cases.sh
 
       # One sequence of changes to a profile on each side, compared after
@@ -336,7 +353,7 @@ jobs:
       # /nix, as this user, through sudo.  It reads nothing of the nixpkgs
       # tree, so it runs whatever the evaluator cases found.
       - name: Profiles and builtin:buildenv vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/profile-cases.sh
 
       # Three derivations over nixpkgs' stdenv, one with structured
@@ -349,7 +366,7 @@ jobs:
       # evaluator cases found, on the row whose Nix stores get-env.sh as
       # nova-nix does.
       - name: develop and print-dev-env vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.develop }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups && matrix.develop }}
         run: .github/parity/develop-cases.sh
 
       # The same source paths in a store of each, optimised twice, then a
@@ -360,7 +377,7 @@ jobs:
       # collection freed in the same words.  It reads nothing of the nixpkgs
       # tree, so it runs whatever the evaluator cases found.
       - name: The store's optimisation vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/optimise-cases.sh
 
       # A daemon of nova-nix's at a socket path a socket address has no room
@@ -370,7 +387,7 @@ jobs:
       # nothing of the nixpkgs tree, so it runs whatever the evaluator cases
       # found.
       - name: The daemon's socket vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/daemon-cases.sh
 
       # Files and directories each side adds to a store of its own with
@@ -381,24 +398,80 @@ jobs:
       # store does.  It reads nothing of the nixpkgs tree, so it runs
       # whatever the evaluator cases found.
       - name: store add and store add-fixed vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && !inputs.flake-groups }}
         run: .github/parity/store-cases.sh
 
-      # The groups of flake cases nova-nix holds to, which another joins with
-      # the change that makes nova-nix hold to it.  Lookup is of flake:
-      # entries of the search path that carry a narHash, beside those the
-      # evaluation case set has.  The cases read nothing of the nixpkgs tree,
-      # so they run whatever the evaluator cases found.
+      # What fetchTree and getFlake give, what a flake named on the command
+      # line is, the lock files both write and what the flake commands
+      # print, for the groups of cases FLAKE_GROUPS names.  It alone turns
+      # on the experimental features flakes need, for both.  It reads
+      # nothing of the nixpkgs tree, so it runs whatever the evaluator cases
+      # found.
       - name: Flakes vs upstream Nix
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: .github/parity/flake-cases.sh lookup
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.FLAKE_GROUPS != '' }}
+        run: |
+          set -euo pipefail
+          read -ra groups <<< "$FLAKE_GROUPS"
+          .github/parity/flake-cases.sh "${groups[@]}"
+
+  # What each release answers every flake case, as flake-cases.sh records it:
+  # a row's file is an artifact of the run, and `flake-cases.sh --answers`
+  # holds nova-nix to it on a machine with no upstream Nix.  Every release
+  # answers every case here, those a row of the table above leaves out too,
+  # so the files side by side show where the releases differ.
+  flake-answers:
+    name: Flake answers of Nix ${{ matrix.nix }}
+    if: ${{ inputs.flake-answers }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The releases of the rows above.
+        nix: ["2.24.9", "2.34.9", "2.36.1"]
+    timeout-minutes: 10
+    env:
+      NIX_VERSION: ${{ matrix.nix }}
+      FLAKE_GROUPS: ${{ inputs.flake-groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+        with:
+          install_url: https://releases.nixos.org/nix/nix-${{ env.NIX_VERSION }}/install
+          extra_nix_config: |
+            show-trace = false
+            experimental-features =
+
+      # The fixture is made where macOS keeps its temporary files, at a path
+      # with no symlink in it on either system, since the answers name the
+      # path and a Mac's nova-nix is to be held to them.
+      - name: Record upstream's answers
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          sudo install -d -m 1777 /private/tmp
+          read -ra groups <<< "$FLAKE_GROUPS"
+          .github/parity/flake-cases.sh --record "$RUNNER_TEMP/flake-answers-$NIX_VERSION.txt" \
+            --fixture /private/tmp/flake-cases ${groups[@]+"${groups[@]}"}
+
+      # The answers got before a failure or the time ran out are kept too.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: flake-answers-${{ matrix.nix }}
+          path: ${{ runner.temp }}/flake-answers-${{ matrix.nix }}.txt
+          if-no-files-found: error
 
   # The one context branch protection requires of this workflow, so that
   # bumping a matrix row leaves the required name unchanged.  A required
   # check that is skipped counts as passed, so this job runs whatever the
   # rows did and passes only when every row succeeded.
   gate:
-    name: Parity
+    # A run of some of the cases reports under another name, since it says
+    # nothing of the rest and the newest check of a name is the one a
+    # commit is judged by.
+    name: ${{ (inputs.flake-groups || inputs.flake-answers) && 'Flake cases' || 'Parity' }}
     needs: [parity]
     # Skipped with the rows on a push by the merge queue, where always()
     # would otherwise run it and fail it on rows that never ran.  Not
@@ -407,7 +480,8 @@ jobs:
     # run reports, on the strength of that.  The first step fails it
     # instead, as CI passed's does in ci.yml, and ready_for_review starts the
     # run that replaces the failure.
-    if: ${{ always() && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') }}
+    # A run that only records upstream's answers has no rows either.
+    if: ${{ always() && !(github.event_name == 'push' && github.actor == 'github-merge-queue[bot]') && !inputs.flake-answers }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
