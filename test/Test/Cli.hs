@@ -5488,6 +5488,10 @@ cliOperands name flagName = case name of
   Ref.ProfileHistoryCommand -> []
   Ref.ProfileRollbackCommand -> []
   Ref.ProfileWipeHistoryCommand -> []
+  Ref.RegistryListCommand -> []
+  Ref.RegistryAddCommand -> ["nixpkgs", "path:/nixpkgs"]
+  Ref.RegistryRemoveCommand -> ["nixpkgs"]
+  Ref.RegistryResolveCommand -> ["nixpkgs"]
   Ref.KeyGenerateSecretCommand -> concat [["--key-name", "value"] | flagName /= Ref.KeyNameFlag]
   Ref.KeyConvertSecretToPublicCommand -> []
   Ref.DaemonCommand -> []
@@ -5543,6 +5547,10 @@ cliSelects name parsed = case (name, parsed) of
   (Ref.ProfileHistoryCommand, Cli.CmdProfileHistory {}) -> True
   (Ref.ProfileRollbackCommand, Cli.CmdProfileRollback {}) -> True
   (Ref.ProfileWipeHistoryCommand, Cli.CmdProfileWipeHistory {}) -> True
+  (Ref.RegistryListCommand, Cli.CmdRegistry Cli.RegistryList) -> True
+  (Ref.RegistryAddCommand, Cli.CmdRegistry (Cli.RegistryAdd {})) -> True
+  (Ref.RegistryRemoveCommand, Cli.CmdRegistry (Cli.RegistryRemove {})) -> True
+  (Ref.RegistryResolveCommand, Cli.CmdRegistry (Cli.RegistryResolve _)) -> True
   (Ref.KeyGenerateSecretCommand, Cli.CmdKeyGenerateSecret _) -> True
   (Ref.KeyConvertSecretToPublicCommand, Cli.CmdKeyConvertSecretToPublic) -> True
   (Ref.DaemonCommand, Cli.CmdDaemon {}) -> True
