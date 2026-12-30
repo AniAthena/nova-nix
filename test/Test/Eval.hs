@@ -1337,7 +1337,9 @@ testAssertionText = do
         traced "an abort gains no line" (addThrownTrace "line" (abortEvaluation "x")) (Left (EvalFailure [] "x" ordinaryFailureStatus) :: Either EvalFailure ()),
         traced "a value passes under the line" (addThrownTrace "line" (pure ())) (Right ()),
         runTest "a pure throw, which carries no lines, stays the throw it is" $
-          assertEqual "pure" (Left "x" :: Either Text ()) (runPureEval (addThrownTrace "line" (throwCatchableError "x")))
+          assertEqual "pure" (Left "x" :: Either Text ()) (runPureEval (addThrownTrace "line" (throwCatchableError "x"))),
+        traced "the text of a failure is its message without its lines" (handleEvalFailure failureText (EvalTypes.addErrorTrace "line" (throwEvalError "x"))) (Right "x"),
+        runTest "a pure failure has a text" $ assertEqual "pure" (Right "x") (runPureEval (handleEvalFailure failureText (abortEvaluation "x")))
       ]
   failures <-
     sequence
@@ -18167,6 +18169,7 @@ instance MonadEval StubStoreEval where
     action env >>= \case
       Left failure -> let StubStoreEval handled = handler (stubFailure failure) in handled env
       Right val -> pure (Right val)
+  failureText action = StubStoreEval $ \env -> pure (Right (either id absurd (runStubStoreEvalWith env action)))
   addThrownTrace _ action = action
 
   -- The stub keeps no call depth: it exists to answer store questions,

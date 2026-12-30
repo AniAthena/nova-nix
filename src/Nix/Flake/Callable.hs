@@ -95,6 +95,7 @@ evaluationSources ctx registries =
         (\location -> (lockedAt ref location, location)) <$> fetchSource direct {flakeSubdir = flakeSubdir ref},
       srcWarn = warnMessage,
       srcRefuse = throwOutside,
+      srcAttempt = handleEvalFailure (fmap Left . failureText) . fmap Right,
       srcWithin = \given -> handleEvalFailure (\raise -> foldr addErrorTrace raise given)
     }
   where

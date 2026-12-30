@@ -20,6 +20,7 @@ module Nix.Flake.Lock.Walk
     LockRequest (..),
     UpdatedInputs (..),
     UnlockedInputs (..),
+    EditedFlakes (..),
 
     -- * What it takes
     Sources (..),
@@ -38,7 +39,7 @@ import Control.Monad (guard, unless, when)
 import Control.Monad.State.Strict (StateT (..))
 import Data.ByteString (ByteString)
 import Data.Foldable (for_, traverse_)
-import Data.List (tails)
+import Data.List (isPrefixOf, tails)
 import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
 import qualified Data.List.NonEmpty as NonEmpty
 import Data.Map.Strict (Map)
@@ -65,7 +66,8 @@ data LockRequest = LockRequest
     -- the path of each input.
     lrOverrides :: !(Map (NonEmpty InputName) FlakeRef),
     lrUpdates :: !UpdatedInputs,
-    lrUnlocked :: !UnlockedInputs
+    lrUnlocked :: !UnlockedInputs,
+    lrEdited :: !EditedFlakes
   }
   deriving (Eq, Show)
 
@@ -75,6 +77,22 @@ data UpdatedInputs
     TheseInputs !(Set (NonEmpty InputName))
   | -- | Every one, as if the flake had no lock file.
     EveryInput
+  deriving (Eq, Show)
+
+-- | What becomes of a flake in the tree that is being locked: one whose way
+-- from the top flake is relative paths alone.  Its entry says no revision, so
+-- the flake can have been edited since the entry was made, and have other
+-- inputs than that.
+data EditedFlakes
+  = -- | It is locked to the inputs it has now, and those it still asks for keep
+    -- their entries.  So where the lock file was made from what the flakes of
+    -- the tree say now, it stays as with 'LeavesEdits', and nothing is fetched
+    -- that would not be then.  Where the flake cannot be read, its entry is
+    -- kept, with a warning.
+    TakesEdits
+  | -- | Its entry is kept as any other is, and the flake may then fail to
+    -- evaluate with the inputs the entry has.
+    LeavesEdits
   deriving (Eq, Show)
 
 -- | What becomes of an input that has to be locked anew and whose reference
@@ -118,6 +136,8 @@ data Sources m place = Sources
     srcTree :: !(FlakeRef -> m (FlakeRef, place)),
     srcWarn :: !(Text -> m ()),
     srcRefuse :: !(forall a. Text -> m a),
+    -- | What an action comes to, or what its failure says.
+    srcAttempt :: !(forall a. m a -> m (Either Text a)),
     -- | An action whose failure gains lines that say what was being done, the
     -- outermost first.  There is one for each flake on the way to an input, so
     -- they are for the failure alone to make.
@@ -236,6 +256,9 @@ data Held = Held
     -- it start.
     hdPath :: !InputPath,
     hdStanding :: !Standing,
+    -- | What becomes of its entries for flakes at relative paths, which
+    -- outside the tree that is being locked are kept as any other is.
+    hdEdited :: !EditedFlakes,
     -- | The entries on the way here, which none below may lead back to.
     hdAbove :: !(Set NodeKey)
   }
@@ -254,7 +277,7 @@ data Standing
 
 -- | What a flake's own lock file has for its inputs, given the way to it.
 heldBy :: Way -> LockFile -> Held
-heldBy way lock = Held lock (lockInputs lock) (wayPath way) Unsettled Set.empty
+heldBy way lock = Held lock (lockInputs lock) (wayPath way) Unsettled LeavesEdits Set.empty
 
 -- | The level of a flake that was read, over what is said of its inputs from
 -- above.
@@ -313,7 +336,7 @@ data Locking place = Locking
 -- every input is to be locked anew.
 lockFlake :: (Monad m) => Sources m place -> LockRequest -> place -> Map InputName FlakeInput -> LockFile -> m (Locking place)
 lockFlake sources request place inputs held = do
-  rootInputs <- enter sources (readLevel [] place inputs (commandLineOverrides place (lrOverrides request)) (heldBy [] kept) [])
+  rootInputs <- enter sources (readLevel [] place inputs (commandLineOverrides place (lrOverrides request)) (heldBy [] kept) {hdEdited = lrEdited request} [])
   (lock, places) <- runStateT (unfoldLockFile pnWay locked rootInputs) Map.empty
   let nodes = [(path, key) | (path, LeadsTo (key, _)) <- inputsByPath lock]
   checked sources (unmatched (srcContext sources) request (Set.fromList (map fst nodes))) >>= traverse_ (srcWarn sources)
@@ -409,28 +432,41 @@ keepEntry :: (Monad m) => Sources m place -> LockRequest -> Pending place -> Fla
 keepEntry sources request pending ref (key, node)
   | Set.member key (hdAbove held) =
       srcRefuse sources ("the lock file's entry for the input '" <> inputPathText (wayPath way) <> "' leads back to itself")
-  | mustRead = do
-      flake <- case relativePath (srcContext sources) ref of
-        Just relative -> srcBeside sources (stPlace (pnStatement pending)) relative ref
-        Nothing -> srcLocked sources (nodeLocked node)
-      withInputs (Just (ifPlace flake)) (readLevel way (ifPlace flake) (ifInputs flake) (pnOverrides pending) (heldBelow Unsettled) (lvAnew level))
-  | otherwise = withInputs Nothing (heldLevel way (lvPlace level) (pnOverrides pending) (heldBelow Settled) (lvAnew level))
+  | mustRead = readFlake >>= asRead
+  | edited == TakesEdits && nodeIsFlake node && dcIsFlake (pnDeclared pending) =
+      srcAttempt sources readFlake >>= either (\failure -> warnUnread failure >> asHeld) asRead
+  | otherwise = asHeld
   where
+    ctx = srcContext sources
     way = pnWay pending
     level = pnLevel pending
     held = lvHeld level
-    heldBelow standing = held {hdInputs = nodeInputs node, hdStanding = standing, hdAbove = Set.insert key (hdAbove held)}
+    edited = if isRelative ctx ref then hdEdited held else LeavesEdits
+    heldBelow standing edits = held {hdInputs = nodeInputs node, hdStanding = standing, hdEdited = edits, hdAbove = Set.insert key (hdAbove held)}
     withInputs place next = (\inputs -> (node {nodeInputs = inputs}, place)) <$> enter sources next
+    asHeld = withInputs Nothing (heldLevel way (lvPlace level) (pnOverrides pending) (heldBelow Settled LeavesEdits) (lvAnew level))
+    asRead flake = withInputs (Just (ifPlace flake)) (readLevel way (ifPlace flake) (ifInputs flake) (pnOverrides pending) (heldBelow Unsettled edited) (lvAnew level))
+    readFlake = case relativePath ctx ref of
+      Just relative -> srcBeside sources (stPlace (pnStatement pending)) relative ref
+      Nothing -> srcLocked sources (nodeLocked node)
+    warnUnread failure =
+      srcWarn sources ("keeping the lock file's entry for the input '" <> inputPathText (wayPath way) <> "', as its flake cannot be read: " <> failure)
     -- An entry does not say what an input was before it followed another, or
     -- was given a relative path, so where nothing said since does that, only
     -- the flake can tell.  Below a flake that was not read this has been
     -- asked, and nothing of it was so.
     mustRead =
       updatedBelow (pnPath pending) (updatedPaths request)
-        || (hdStanding held == Unsettled && (any unexplained (Map.toList (nodeInputs node)) || startsElsewhere (srcContext sources) held way (pnOverrides pending) (key, node)))
+        || (hdStanding held == Unsettled && (any unexplained (Map.toList (nodeInputs node)) || startsElsewhere ctx held way (pnOverrides pending) (key, node)))
     unexplained (name, input) = case input of
-      Follows _ -> isNothing (Map.lookup name (pnOverrides pending) >>= ovStatement)
+      Follows target -> isNothing (Map.lookup name (pnOverrides pending) >>= ovStatement) && (asksAll || leadsOut target)
       LeadsTo _ -> False
+    -- Below a flake that is read for its edits, only an input that follows one
+    -- outside the entry is asked about: the entry's flake cannot have said that
+    -- itself, so where none above says it now, one was edited.  A flake that
+    -- says what its own inputs follow is not fetched for it.
+    asksAll = hdEdited held == LeavesEdits || null (lvWay level)
+    leadsOut (InputPath target) = not (reverse way `isPrefixOf` target)
 
 -- | Whether an entry, given the way to it, has a relative input at any depth
 -- that does not start at its own flake ('startsAt'), though nothing said from

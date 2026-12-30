@@ -1566,6 +1566,8 @@ instance MonadEval EvalIO where
       Right (Left NixAbortError {}) -> FromExpression
       Right (Right never) -> absurd never
 
+  failureText = fmap failureMessage . failureRaised
+
   -- tryEval semantics: recover from a throw/assert only; an uncatchable
   -- eval error is rethrown (aborts are a separate exception type and
   -- never enter the 'try').

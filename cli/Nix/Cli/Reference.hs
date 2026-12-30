@@ -624,7 +624,7 @@ command name = case name of
           Form "FLAKE" "Lock the inputs of a flake that its lock file does not lock"
             :| [Form "" "Lock those of the working directory's flake"],
         commandDescription =
-          "Writes the `flake.lock` of the flake `FLAKE` refers to, as `nix flake lock` does. An input that the file locks to what `flake.nix` still asks for stays as it is; one that it does not is locked to what its reference names now, and one that `flake.nix` has no more is dropped. What changes is said on stderr, and a file that has nothing to change is not touched. "
+          "Writes the `flake.lock` of the flake `FLAKE` refers to, as `nix flake lock` does. An input that the file locks to what `flake.nix` still asks for stays as it is; one that it does not is locked to what its reference names now, and one that `flake.nix` has no more is dropped. An input that was added to the `flake.nix` of one at a relative path, such as `path:./sub`, removed from it or given another URL there is taken over as well. What changes is said on stderr, and a file that has nothing to change is not touched. "
             <> flakeLockPlace
             <> " An input that is not locked, such as a Git work tree with changes, is refused unless `--allow-dirty-locks` is given."
               :| [flakeLockSettings],
@@ -640,7 +640,7 @@ command name = case name of
           Form "INPUT..." "Lock the inputs named to what their references name now"
             :| [Form "" "Lock every input so"],
         commandDescription =
-          "Writes the `flake.lock` of the flake `--flake` refers to, or else of the working directory's, as `nix flake update` does. Each `INPUT` is the name of an input, or a path of names such as `home-manager/nixpkgs` for an input of an input, and is locked to what its reference names now; the others stay as they are. With none, every input is. What changes is said on stderr. "
+          "Writes the `flake.lock` of the flake `--flake` refers to, or else of the working directory's, as `nix flake update` does. Each `INPUT` is the name of an input, or a path of names such as `home-manager/nixpkgs` for an input of an input, and is locked to what its reference names now; the others stay as they are, but for one at a relative path, such as `path:./sub`, which is locked to the inputs its own `flake.nix` has now. With none, every input is. What changes is said on stderr. "
             <> flakeLockPlace
             <> " A lock file with an input that is not locked, such as a Git work tree with changes, is not written, with a warning, unless `--allow-dirty-locks` is given."
               :| [flakeLockSettings],
@@ -1360,7 +1360,7 @@ flakeNames = "An output of a flake is named by the flake's reference, a `#` and 
 
 -- | How a flake named as a target is evaluated.
 flakeEvaluation :: Text
-flakeEvaluation = "The flake is evaluated purely unless `--impure` is given, with its inputs as its `flake.lock` locks them. An input that the file does not lock is locked first, and the file is written, as `flake lock` does. " <> lockFileKept <> " `--arg`, `--argstr` and `-A` are refused beside a flake. The settings that the flake asks for in its `nixConfig` are used as `accept-flake-config` says, and a path among them is copied to the store once its setting is allowed."
+flakeEvaluation = "The flake is evaluated purely unless `--impure` is given, with its inputs as its `flake.lock` locks them. An input that the file does not lock is locked first, and the file is written, as `flake lock` does. What was edited in the flake of an input at a relative path may not be seen until `flake lock` is run. " <> lockFileKept <> " `--arg`, `--argstr` and `-A` are refused beside a flake. The settings that the flake asks for in its `nixConfig` are used as `accept-flake-config` says, and a path among them is copied to the store once its setting is allowed."
 
 -- | How @develop@ and @print-dev-env@ capture a build environment, as
 -- upstream's @nix develop@ does.

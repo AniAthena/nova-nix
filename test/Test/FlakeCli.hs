@@ -911,6 +911,42 @@ testFlakeLockCLI =
             failsWith ("N" <> unlocked) refused
               `andThen` assertEqual "updated" (ExitSuccess, True, False) (updated, any (("warning: n" <> unlocked) `T.isPrefixOf`) warned, before)
               `andThen` assertEqual "allowed" (ExitSuccess, ["leaf"]) (allowed, map fst held),
+        runTestM "an input that was added to a flake at a relative path is missing until flake lock takes it over, in one run" $ do
+          put "above" "{ inputs.sub.url = \"path:./sub\"; outputs = { self, sub }: { inherit (sub) value; }; }"
+          put "above/sub" (leafAt "3")
+          _ <- flake "above" ["lock"]
+          put "above/sub" ("{ inputs.leaf.url = \"" <> pathTo "leaf" <> "\"; outputs = { self, leaf }: { inherit (leaf) value; }; }")
+          missing <- run "above" "" ["eval", "--json", ".#value"]
+          (locked, _, _) <- flake "above" ["lock"]
+          again <- flake "above" ["lock"]
+          (code, out, _) <- run "above" "" ["eval", "--json", ".#value"]
+          pure $
+            failsWith "called without required argument 'leaf'" missing
+              `andThen` assertEqual "locked" (ExitSuccess, (ExitSuccess, [], [])) (locked, again)
+              `andThen` assertEqual "value" (ExitSuccess, ["1"]) (code, out),
+        runTestM "flake update of another input takes it over as well" $ do
+          put "updated" (taking [("leaf", pathTo "leaf"), ("sub", "path:./sub")])
+          put "updated/sub" (leafAt "3")
+          _ <- flake "updated" ["lock"]
+          put "updated/sub" (taking [("own", pathTo "other")])
+          (code, _, _) <- flake "updated" ["update", "leaf"]
+          held <- lockedIn (lockOf "updated")
+          pure (assertEqual "locked" (ExitSuccess, ["leaf", "sub", "sub/own"]) (code, map fst held)),
+        runTestM "a flake at a relative path that does not parse, or is gone, keeps its entry, with one warning" $ do
+          put "broken" (taking [("sub", "path:./sub")])
+          put "broken/sub" (taking [("leaf", pathTo "leaf")])
+          _ <- flake "broken" ["lock"]
+          before <- BS.readFile (lockOf "broken")
+          put "broken/sub" "{ inputs = "
+          unparsed <- flake "broken" ["lock"]
+          Dir.removeFile (root </> "broken" </> "sub" </> "flake.nix")
+          gone <- flake "broken" ["lock"]
+          after <- BS.readFile (lockOf "broken")
+          let warned (code, out, err) = (code, out, [reason | line <- err, Just reason <- [T.stripPrefix "warning: keeping the lock file's entry for the input 'sub', as its flake cannot be read: " line]])
+              saysWhy why outcome = case warned outcome of
+                (ExitSuccess, [], [reason]) | why `T.isInfixOf` reason -> Pass
+                _ -> Fail (T.pack (show outcome))
+          pure (saysWhy "unexpected end of input" unparsed `andThen` saysWhy "does not exist" gone `andThen` assertEqual "kept" before after),
         runTestM "what a flake asks for of such an input stands over the flag, once it is taken" $ do
           worktree "changed" (leafAt "1")
           put "changed" (leafAt "2")

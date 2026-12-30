@@ -14,7 +14,7 @@ where
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, bracket_, finally, try)
 import Control.Monad (filterM, (>=>))
-import Control.Monad.Except (ExceptT (..), runExceptT, throwError, withExceptT)
+import Control.Monad.Except (ExceptT (..), catchError, runExceptT, throwError, withExceptT)
 import Control.Monad.Trans (lift)
 import Control.Monad.Writer.Strict (Writer, runWriter, tell)
 import Data.Bifunctor (first)
@@ -48,7 +48,7 @@ import Nix.Fetch.Url (bytesToTextLossy, runChecked)
 import Nix.Flake.File (FlakeInput (..), InputSource (..))
 import Nix.Flake.Lock (DirtyLocks (..), InputName, InputPath (..), LockFile, LockedNode (..), NodeInput (..), emptyLockFile, inputPathText, inputsByPath, lockInputs, lockNodes, nodeKeyText, renderLockFile, unfoldLockFile)
 import Nix.Flake.Lock.Plan (LockChanges (..), LockCommit (..), LockPlace (..), LockPlan (..), LockPresence (..), LockTree (..), LockUse (..), LockWriting (..), LockedFlake (..), UnlockedLock (..), planLock, usedInMemory)
-import Nix.Flake.Lock.Walk (InputFlake (..), LockRequest (..), Locking (..), SaidBy (..), Sources (..), UnlockedInputs (..), UpdatedInputs (..), lockFlake)
+import Nix.Flake.Lock.Walk (EditedFlakes (..), InputFlake (..), LockRequest (..), Locking (..), SaidBy (..), Sources (..), UnlockedInputs (..), UpdatedInputs (..), lockFlake)
 import Nix.Flake.Lock.Write (LockWriter (..), carryOut, hostLockWriter, inStoreDirectory, lockPlace)
 import Nix.Flake.Ref (FlakeRef (..), flakeRefToString, parseInputFlakeRef)
 import Nix.HostPath (asciiPath, hostPathFromBytes, hostPathText)
@@ -136,6 +136,7 @@ sourcesOf world =
       srcTree = found >=> \place -> (lockedAt place, place) <$ logged (FetchedTree place),
       srcWarn = logged . Warned,
       srcRefuse = failing,
+      srcAttempt = \step -> (Right <$> step) `catchError` (pure . Left . snd),
       srcWithin = \given -> withExceptT (first (given ++))
     }
   where
@@ -218,7 +219,12 @@ lockOrEmpty world place = fromRight emptyLockFile (fst (locking world place noRe
 
 -- | Nothing asked of any input.
 noRequest :: LockRequest
-noRequest = LockRequest Map.empty (TheseInputs Set.empty) LockUnlocked
+noRequest = LockRequest Map.empty (TheseInputs Set.empty) LockUnlocked LeavesEdits
+
+-- | The same, but that what was edited in a flake at a relative path is taken
+-- over.
+takingEdits :: LockRequest
+takingEdits = noRequest {lrEdited = TakesEdits}
 
 -- | Lock the flake at a place, given the lock file it has: the one it comes
 -- to, or its refusal under the lines of what was being done, and what was
@@ -275,6 +281,8 @@ testLockWalk = do
   current <- quickCheckPasses (QC.forAll genWorld ownLocksChangeNothing)
   updates <- quickCheckPasses (QC.forAll genLocked (uncurry updatesAlone))
   lasts <- quickCheckPasses (QC.forAll genLocked (uncurry overrideLasts))
+  taken <- quickCheckPasses (QC.checkCoverage (QC.forAll genEditedWorld takesEdits))
+  unedited <- quickCheckPasses (QC.checkCoverage (QC.forAll (genWorld >>= genOwnFlakes) staysUnedited))
   anew <- quickCheckPasses . QC.forAll genHeldWorld $ \(world, held) ->
     locking world "/w" noRequest {lrUpdates = EveryInput} held QC.=== locking world "/w" noRequest emptyLockFile
   let mid = throughMid [("mid", midInput)]
@@ -534,6 +542,60 @@ testLockWalk = do
                 (Right [("d", "d@1"), ("d/own", "leaf@1")], [Reread "d@1", Fetched "leaf@1"])
                 (at below noRequest once)
               `andThen` assertEqual "from then on" (Right twice, []) (locking below "/w" noRequest twice),
+      runTest "a flake at a relative path that was edited is locked to the inputs it has now where that is asked for, and else goes on with its entry" $
+        let flakes sub deeper = worldOf [("/w", [("sub", from "path:./sub")]), ("/w/sub", ("deeper", from "path:./deeper") : sub), ("/w/sub/deeper", deeper), ("leaf@1", []), ("other@1", [])]
+            held = lockOrEmpty (flakes [("kept", leafInput), ("gone", leafInput), ("moved", leafInput)] []) "/w"
+            edited = flakes [("kept", leafInput), ("new", from "github:o/other"), ("moved", from "github:o/other")] [("own", leafInput)]
+         in assertEqual
+              "taken"
+              ( Right [("sub", "./sub"), ("sub/deeper", "./deeper"), ("sub/deeper/own", "leaf@1"), ("sub/kept", "leaf@1"), ("sub/moved", "other@1"), ("sub/new", "other@1")],
+                [ReadBeside "/w/sub", ReadBeside "/w/sub/deeper", Fetched "leaf@1", Fetched "other@1", Fetched "other@1"]
+              )
+              (at edited takingEdits held)
+              `andThen` assertEqual "left" (Right held, []) (locking edited "/w" noRequest held),
+      runTest "beside what was edited each entry is kept, though a flake that says what its own inputs follow is not there to be read" $
+        let flakes more = [("/w", [("sub", from "path:./sub")]), ("/w/sub", ("a", from "github:o/a") : more), ("a@1", [("b", leafInput), ("c", following "b")]), ("leaf@1", []), ("other@1", [])]
+            held = lockOrEmpty (worldOf (flakes [])) "/w"
+            without more = worldOf (filter ((/= "a@1") . fst) (flakes more))
+         in assertEqual "unedited" (Right held, [ReadBeside "/w/sub"]) (locking (without []) "/w" takingEdits held)
+              `andThen` assertEqual
+                "with one added"
+                (Right [("sub", "./sub"), ("sub/a", "a@1"), ("sub/a/b", "leaf@1"), ("sub/a/c", "-> sub/a/b"), ("sub/new", "other@1")], [ReadBeside "/w/sub", Fetched "other@1"])
+                (at (without [("new", from "github:o/other")]) takingEdits held),
+      runTest "an input that an edited flake made follow another, and does no more, is found again in its own flake" $
+        let flakes sub = worldOf [("/w", [("sub", from "path:./sub")]), ("/w/sub", sub), ("a@1", [("b", leafInput)]), ("leaf@1", []), ("other@1", [])]
+            held = lockOrEmpty (flakes [("a", from "github:o/a" `saying` [("b", following "x")]), ("x", from "github:o/other")]) "/w"
+         in assertEqual
+              "locked"
+              (Right [("sub", "./sub"), ("sub/a", "a@1"), ("sub/a/b", "leaf@1")], [ReadBeside "/w/sub", Reread "a@1", Fetched "leaf@1"])
+              (at (flakes [("a", from "github:o/a")]) takingEdits held),
+      runTest "a flake at a relative path is read for its edits in the tree that is being locked, and nowhere else" $
+        let near = [("/w/near", [("own", leafInput)]), ("leaf@1", [])]
+            inside = ("/w", [("sub", from "path:./sub" `saying` [("x", from "path:./near")])]) : ("/w/sub", [("x", leafInput)]) : near
+            outside = ("/w", [("d", from "github:o/d" `saying` [("x", from "path:./near")])]) : ("d@1", [("x", leafInput), ("y", from "path:./near")]) : ("/d@1/near", [("own", leafInput)]) : near
+            before world = lockOrEmpty (worldOf [(place, if "near" `T.isSuffixOf` place then [] else inputs) | (place, inputs) <- world]) "/w"
+         in assertEqual
+              "inside"
+              (Right [("sub", "./sub"), ("sub/x", "./near"), ("sub/x/own", "leaf@1")], [ReadBeside "/w/sub", ReadBeside "/w/near", Fetched "leaf@1"])
+              (at (worldOf inside) takingEdits (before inside))
+              `andThen` assertEqual "outside" (Right (before outside), []) (locking (worldOf outside) "/w" takingEdits (before outside)),
+      runTest "the entry of a flake that cannot be read is kept, with a warning, where it is read for its edits alone" $
+        let flakes = [("/w", [("sub", from "path:./sub")]), ("/w/sub", [("deeper", from "path:./deeper")]), ("/w/sub/deeper", [("own", leafInput)]), ("leaf@1", [])]
+            held = lockOrEmpty (worldOf flakes) "/w"
+            without gone request = locking (worldOf (filter ((/= gone) . fst) flakes)) "/w" request held
+            keeping path gone = Warned ("keeping the lock file's entry for the input '" <> path <> "', as its flake cannot be read: no flake at " <> gone)
+         in assertEqual "its own" (Right held, [keeping "sub" "/w/sub"]) (without "/w/sub" takingEdits)
+              `andThen` assertEqual "one below" (Right held, [ReadBeside "/w/sub", keeping "sub/deeper" "/w/sub/deeper"]) (without "/w/sub/deeper" takingEdits)
+              `andThen` assertEqual
+                "one that is to be updated"
+                (Left (["while updating the flake input 'sub'"], "no flake at /w/sub"))
+                (fst (without "/w/sub" takingEdits {lrUpdates = TheseInputs (Set.singleton ("sub" :| []))})),
+      runTest "an input at a relative path that is no flake, by its entry or by what is said now, is not read for its edits" $
+        let flakes isFlake = worldOf [("/w", [("sub", (from "path:./sub") {fiIsFlake = isFlake})]), ("/w/sub", [("own", leafInput)]), ("leaf@1", [])]
+            goesOn before now = let held = lockOrEmpty (flakes before) "/w" in assertEqual (T.pack (show (before, now))) (Right held, []) (locking (flakes now) "/w" takingEdits held)
+         in goesOn False False `andThen` goesOn True False `andThen` goesOn False True,
+      runTest "a flake at a relative path that was edited is locked to what it says after one run" taken,
+      runTest "where nothing was edited nothing is locked anew, fetched or read outside the tree for it" unedited,
       runTest "an input goes on with what a flake gives it no more, until its own flake is read for a path given below it" $
         let flakes said = worldOf [("/w", [("d", from "github:o/d" `saying` said)]), ("d@1", [("f", leafInput), ("g", leafInput)]), ("mid@1", [("b", from "github:o/b" `saying` [("s", from "path:./sub")])]), ("/mid@1/sub", []), ("b@1", [("s", leafInput)]), ("leaf@1", []), ("other@1", [])]
             edited = flakes [("f", midInput)]
@@ -702,6 +764,22 @@ genHeldWorld = do
   earlier <- genInputs world 0 (Map.member "/w/sub" (wdFlakes world))
   (,) world <$> QC.elements [emptyLockFile, lockOrEmpty (holding "/w" earlier world) "/w"]
 
+-- | A world with another flake at @\/w@, and another in a directory of it that
+-- is an input of it.
+genOwnFlakes :: World -> QC.Gen World
+genOwnFlakes world = do
+  sub <- genInputs world 0 False
+  top <- genInputs world 0 True
+  pure (holding "/w" (Map.insert "sub" (from "path:./sub") top) (holding "/w/sub" sub world))
+
+-- | A world in which these two were edited, and the lock file from before.
+genEditedWorld :: QC.Gen (World, LockFile)
+genEditedWorld = do
+  world <- genWorld
+  earlier <- genOwnFlakes world
+  now <- genOwnFlakes world
+  pure (now, lockOrEmpty earlier "/w")
+
 -- | A lock file of whoever's making.  Its nodes are locked at the repositories
 -- of a world, whatever they were made from, and at relative paths, whatever
 -- they start at, and each has any inputs.  An input has a node for each path
@@ -775,6 +853,41 @@ staysLocked (world, held) = case fst (locking world "/w" noRequest held) of
               . QC.cover 10 (not (null events)) "a flake that is read again"
               $ outcome == Right lock && not (any isFetch events)
   _ -> QC.property QC.Discard
+
+-- | Whether the flake at a relative path is locked to the inputs that it has,
+-- where edits are taken, and a second run changes nothing and fetches nothing,
+-- once every reference names something else.
+takesEdits :: (World, LockFile) -> QC.Property
+takesEdits (world, held) = case fst (locking world "/w" takingEdits held) of
+  Right lock
+    | givesNoPath world ->
+        let (outcome, events) = locking (movedOn world) "/w" takingEdits lock
+         in QC.counterexample (show (outline held, outline lock, outline <$> outcome, events))
+              . QC.cover 20 (Map.member (InputPath ["sub"]) (entriesOf held) && inputsOfSub held /= declared) "a flake whose entry has other inputs"
+              $ inputsOfSub lock == declared && outcome == Right lock && not (any isFetch events)
+  _ -> QC.property QC.Discard
+  where
+    declared = maybe [] (\(MadeUp inputs _) -> Map.keys inputs) (Map.lookup "/w/sub" (wdFlakes world))
+    inputsOfSub lock = [name | InputPath ["sub", name] <- Map.keys (entriesOf lock)]
+
+-- | Whether a flake that nobody edited stays locked as it is where edits are
+-- taken, with every flake outside its tree gone, where it does so when they are
+-- left.
+staysUnedited :: World -> QC.Property
+staysUnedited world = case fst (locking alone "/w" noRequest lock) of
+  Right left
+    | left == lock ->
+        let (outcome, events) = locking alone "/w" takingEdits lock
+         in QC.counterexample (show (outline lock, outline <$> outcome, events))
+              . QC.cover 5 (not (null [() | (InputPath ["sub", _, _], Follows _) <- Map.toList (entriesOf lock)])) "an input of the flake's that has one that follows another"
+              $ outcome == Right lock && all ofTree events
+  _ -> QC.property QC.Discard
+  where
+    lock = lockOrEmpty world "/w"
+    alone = world {wdFlakes = Map.filterWithKey (\place _ -> "/w" `T.isPrefixOf` place) (wdFlakes world)}
+    ofTree event = case event of
+      Reread _ -> False
+      _ -> not (isFetch event)
 
 -- | Whether a flake with any lock file is refused, or is locked to what it is
 -- locked to again with nothing fetched.

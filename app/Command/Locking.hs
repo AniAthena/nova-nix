@@ -22,7 +22,7 @@ import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (isJust, listToMaybe)
 import qualified Data.Set as Set
-import Nix.Cli.Locking (LockFlag (..), Locker, lockUse, overriddenInput)
+import Nix.Cli.Locking (LockFlag (..), Locker (..), lockUse, overriddenInput)
 import Nix.Config (NixConfig (..))
 import Nix.Eval (MonadEval (..), inputStep)
 import Nix.Eval.IO (EvalIO, sessionStoreDirectory, wrapIO)
@@ -32,7 +32,7 @@ import Nix.Flake.Callable (CallableFlake, FlakeStanding (..), LockTerms (..), lo
 import Nix.Flake.Directory (FlakeSearch (..))
 import Nix.Flake.Lock (DirtyLocks, InputName, LockFile, emptyLockFile, readLockFile)
 import Nix.Flake.Lock.Plan (LockPlan (..), LockUse (..), LockedFlake (..), planLock)
-import Nix.Flake.Lock.Walk (LockRequest (..), UnlockedInputs (..), UpdatedInputs (..))
+import Nix.Flake.Lock.Walk (EditedFlakes (..), LockRequest (..), UnlockedInputs (..), UpdatedInputs (..))
 import Nix.Flake.Lock.Write (carryOut, hostLockWriter, inStoreDirectory, lockPlace)
 import Nix.Flake.Open (OpenFlake, flakeLock)
 import Nix.Flake.Ref (FlakeRef)
@@ -98,7 +98,13 @@ lockFlakeWith config options named flake = do
   lockedFlake (LockTerms registries request held settle) shown flake
   where
     shown = nfShown named
-    request = LockRequest (loOverrides options) (loUpdates options) LockUnlocked
+    request = LockRequest (loOverrides options) (loUpdates options) LockUnlocked edited
+    -- A command that only uses the flake goes on as upstream's does: it may
+    -- have no use for an input that was edited, nor a place to write to.
+    edited = case loLocker options of
+      LocksInputs -> TakesEdits
+      UpdatesInputs -> TakesEdits
+      UsesFlake -> LeavesEdits
     use = lockUse config (loLocker options) (loFlags options) (loOutput options)
     held location = do
       when (isJust (loReference options) && not (ncAllowDirty config)) $

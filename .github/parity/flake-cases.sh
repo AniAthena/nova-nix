@@ -2042,7 +2042,9 @@ lockCases() {
   echo "== a relative input whose flake.nix was edited after it was locked =="
   # Four rows of a flake with a relative input: a name for it, what became of an
   # input in the relative one's flake.nix, that file as it is now, the lock file
-  # from before, and how the two sides' evals are compared.
+  # from before, how the two sides' evals are compared, and what nova-nix says of
+  # the input when it locks it anew.  Upstream leaves the lock file, which is on
+  # one line, until the relative input is updated.
   edited() {
     local name="edited-$1"
     flake "$name" '{ inputs.sub.url = "path:./sub"; outputs = { self, sub }: { inherit (sub) value; }; }' "$4"
@@ -2050,8 +2052,10 @@ lockCases() {
     printf '%s\n' "$3" >"$flakes/$name/sub/flake.nix"
     settle "$flakes/$name"
     inCopyOf "$flakes/$name" writing lockFile running "$5" "eval of a relative input with an input $2" eval --json .#value
-    locks "flake lock of a relative input with an input $2" "$name" lock
-    after "flake lock" locks "a second flake lock of a relative input with an input $2" "$name" lock
+    apart "0:$newline{\"nodes\":" "0:warning: updating lock file*$6*$newline{$newline" \
+      inCopyOf "$flakes/$name" writing lockFile running bothAsMeant "flake lock of a relative input with an input $2" flake lock
+    after "flake lock" apart "0:$newline{\"nodes\":" "0:$newline{$newline" \
+      inCopyOf "$flakes/$name" writing lockFile running bothAsMeant "a second flake lock of a relative input with an input $2" flake lock
     inCopyOf "$flakes/$name" writing lockFile running sameProduct "flake update of a relative input with an input $2" flake update sub
   }
   if upstreamAtLeast 2.34.9; then
@@ -2060,9 +2064,22 @@ lockCases() {
     local lockedWith lockedWithout
     lockedWith=$(lockOf "\"sub\":{\"inputs\":{\"leaf\":\"leaf\"},\"locked\":{\"path\":\"./sub\",\"type\":\"path\"},\"original\":{\"path\":\"./sub\",\"type\":\"path\"},\"parent\":[]},$(pathNode leaf leaf),$(rootNode '{"sub":"sub"}')")
     lockedWithout=$(lockOf "$(relativeNode sub ./sub),$(rootNode '{"sub":"sub"}')")
-    edited added added "$(takingLeaf leaf)" "$lockedWithout" sameMessageLine
-    edited removed removed '{ outputs = { self }: { value = "sub alone"; }; }' "$lockedWith" sameMessageLine
-    edited moved "given another URL" "$(takingLeaf other)" "$lockedWith" sameOutput
+    edited added added "$(takingLeaf leaf)" "$lockedWithout" sameMessageLine "Added input 'sub/leaf':"
+    edited removed removed '{ outputs = { self }: { value = "sub alone"; }; }' "$lockedWith" sameMessageLine "Removed input 'sub/leaf'"
+    edited moved "given another URL" "$(takingLeaf other)" "$lockedWith" sameOutput "Updated input 'sub/leaf':"
+    # Neither side locks what it cannot read, and nova-nix says that it could
+    # not.
+    unread() {
+      apart "0:$newline{\"nodes\":" "0:warning: keeping the lock file's entry for the input 'sub'*$newline{\"nodes\":" \
+        inCopyOf "$flakes/$1" writing lockFile running bothAsMeant "flake lock of a relative input whose flake.nix $2" flake lock
+    }
+    flake edited-gone "$(ofInputs 'sub.url = "path:./sub";')" "$lockedWith"
+    unread edited-gone "is gone"
+    flake edited-broken "$(ofInputs 'sub.url = "path:./sub";')" "$lockedWith"
+    mkdir "$flakes/edited-broken/sub"
+    printf '{ inputs = \n' >"$flakes/edited-broken/sub/flake.nix"
+    settle "$flakes/edited-broken"
+    unread edited-broken "does not parse"
   fi
   echo
 

@@ -171,7 +171,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Text.Encoding.Error (lenientDecode)
-import Data.Void (Void)
+import Data.Void (Void, absurd)
 import Data.Word (Word32, Word64, Word8)
 import Foreign.Marshal.Array (peekArray)
 import Foreign.Ptr (Ptr, WordPtr, castPtr, nullPtr, ptrToWordPtr, wordPtrToPtr)
@@ -1591,6 +1591,10 @@ class (MonadCData m) => MonadEval m where
   failureOrigin :: m Void -> m FailureOrigin
   failureOrigin _ = pure FromExpression
 
+  -- | What the failure an action raises says, without the lines of context it
+  -- carries.
+  failureText :: m Void -> m Text
+
   -- | Raise a catchable error - @builtins.throw@, a failed @assert@, and a
   -- search path lookup that matches no entry.  These are the only errors
   -- 'catchEvalError' (tryEval) recovers from.
@@ -2281,6 +2285,8 @@ instance MonadEval PureEval where
       action depth >>= \case
         Left failure -> let PureEval handled = handler (pureFailure failure) in handled depth
         Right a -> pure (Right a)
+
+  failureText = either pure absurd . runPureEval
 
   -- A pure failure carries no trace, so the line has nowhere to go.
   addThrownTrace _ action = action

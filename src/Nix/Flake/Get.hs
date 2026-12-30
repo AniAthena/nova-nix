@@ -25,7 +25,7 @@ import Nix.Fetch.Attrs (AttrValue (..))
 import Nix.Fetch.Input (Input (..), Scheme (..), TreeRequirement (..), inputLocked)
 import Nix.Flake.Callable (FlakeStanding (..), LockTerms (..), callableValue, lockedFlake)
 import Nix.Flake.Lock.Plan (usedInMemory)
-import Nix.Flake.Lock.Walk (LockRequest (..), UnlockedInputs (..), UpdatedInputs (..))
+import Nix.Flake.Lock.Walk (EditedFlakes (..), LockRequest (..), UnlockedInputs (..), UpdatedInputs (..))
 import Nix.Flake.Open (OpenFlake, fetchFlake, flakeInStore, flakeLock, throughRegistries)
 import Nix.Flake.Ref (FlakeRef (..), flakeRefToString, parseFlakeRef)
 import Nix.Flake.Registry (RegistryUse (..))
@@ -80,7 +80,7 @@ openFlakeValue asked flake = do
   policy <- evalPolicy
   either throwOutside pure (requireFeature flakesFeature (epExperimentalFeatures policy))
   let unlocked = if epPureEval policy then RefuseUnlocked else LockUnlocked
-      terms = LockTerms (registriesFor FlagsAndGlobal policy) (LockRequest Map.empty (TheseInputs Set.empty) unlocked) flakeLock usedOnly
+      terms = LockTerms (registriesFor FlagsAndGlobal policy) (LockRequest Map.empty (TheseInputs Set.empty) unlocked LeavesEdits) flakeLock usedOnly
   lockedFlake terms asked flake >>= callableValue
   where
     -- An evaluation writes no lock file.

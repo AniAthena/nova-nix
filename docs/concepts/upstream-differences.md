@@ -560,6 +560,20 @@ escape such as `\u001b`, where upstream writes it as it is. The file may be
 someone else's, and a name could hide the next line of what is shown, or end a
 line and begin a false one.
 
+A flake at a relative path, as with `inputs.sub.url = "path:./sub"`, can be edited
+after it was locked. `flake lock` and `flake update` read its `flake.nix` and take
+over an input that was added, removed or given another URL, or warn and keep the
+entry where it cannot be read. An input that is new there is locked to what its
+reference names, also where `./sub` has a `flake.lock` of its own, which
+`flake update sub` goes by. Upstream keeps the entry until the input is updated,
+so an input that was added is missing when the flake is evaluated, one that was
+removed is passed all the same, and one that was given another URL goes on as it
+was. So `flake lock` can fail there where upstream has nothing to change, as with
+`--no-update-lock-file` or for a flake that has no place for a lock file. Every
+other command goes on with the entry, as upstream does. A relative path that is
+given to an input of an input from elsewhere, as with
+`inputs.a.inputs.b.url = "path:./near"`, keeps its entry until `flake update`.
+
 An input with a relative path, such as `path:./sub`, is shown as updated only
 where its path changed. Upstream also shows it as updated from its path to the
 same path, whenever it is locked anew and another input changed.
