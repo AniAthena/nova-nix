@@ -525,7 +525,19 @@ An input's input that a flake gave a relative path, as with
 starts at `a`, which has no such directory, so what it locks does not evaluate.
 In the same way, a relative input that comes from the lock file of an input is
 read from the flake that has it. Upstream looks for it in the input whose lock
-file it is, and fails to lock where that has no such directory.
+file it is, and fails to lock where that has no such directory. Where a flake
+above gives the same path, as in `inputs.a.inputs.b.url = "path:./sub"` over an
+`a` that has `b` at its own `./sub`, upstream can take the one for the other.
+And where the flake in the middle gives the path, and still does, upstream
+locks once and then fails, since it no longer reads that flake.
+
+Some lock files that no version of upstream writes are read differently. An
+entry whose `locked` has the attribute `__final` is refused with a message,
+where upstream aborts. An entry whose `original` has a `type` nobody knows and
+a `url` that is no string is locked again, where upstream fails.
+
+Of several inputs that are not locked, a message names the first in the order of
+the file. Which one upstream names can change from run to run.
 
 ### Evaluating a flake
 

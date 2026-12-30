@@ -34,7 +34,6 @@ where
 import Control.Applicative ((<|>))
 import Control.Monad (guard, unless, when)
 import Control.Monad.State.Strict (StateT (..))
-import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import Data.Foldable (for_, traverse_)
 import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
@@ -89,28 +88,28 @@ data Sources m place = Sources
     -- at, once the registries that hold for who gives it have been
     -- consulted: every one for the command line, also where a flake's
     -- references are looked up in none.
-    srcFlake :: SaidBy -> FlakeRef -> m (FlakeRef, InputFlake place),
+    srcFlake :: !(SaidBy -> FlakeRef -> m (FlakeRef, InputFlake place)),
     -- | The flake at the reference an entry is locked at.  The entry is what
     -- a file has, so the reference may be one that cannot be fetched, as a
     -- relative path is.
-    srcLocked :: FlakeRef -> m (InputFlake place),
+    srcLocked :: !(FlakeRef -> m (InputFlake place)),
     -- | The flake a relative path leads to from the flake at a place, given
     -- that place, the path, and the reference it is the path of.  The path is
     -- as the reference has it, with any @..@, so whether it may leave the
     -- flake's tree is for this to say.
-    srcBeside :: place -> ByteString -> FlakeRef -> m (InputFlake place),
+    srcBeside :: !(place -> ByteString -> FlakeRef -> m (InputFlake place)),
     -- | Refuse a relative path that leads out of the tree of the flake at a
     -- place, for an input that is no flake and is not read.
-    srcTreeBeside :: place -> ByteString -> m (),
+    srcTreeBeside :: !(place -> ByteString -> m ()),
     -- | The lock file of the flake at a place, empty where it has none.
-    srcLockFile :: place -> m LockFile,
+    srcLockFile :: !(place -> m LockFile),
     -- | The tree of an input that is no flake: the reference it is locked at,
     -- and its place.
-    srcTree :: FlakeRef -> m (FlakeRef, place),
-    srcWarn :: Text -> m (),
-    srcRefuse :: forall a. Text -> m a,
+    srcTree :: !(FlakeRef -> m (FlakeRef, place)),
+    srcWarn :: !(Text -> m ()),
+    srcRefuse :: !(forall a. Text -> m a),
     -- | An action whose failure gains a line that says what was being done.
-    srcWithin :: forall a. Text -> m a -> m a
+    srcWithin :: !(forall a. Text -> m a -> m a)
   }
 
 -- | Who says where an input comes from.
@@ -193,9 +192,18 @@ declaredOverrides path place = Map.map (Override Nothing . Map.map override . fi
 -- A flake in the graph
 -- ---------------------------------------------------------------------------
 
+-- | The way from the root to an input or its flake: a path with its last name
+-- first, so that the paths of what is below one all share it.  A lock file
+-- may be as deep as whoever wrote it likes.
+type Way = [InputName]
+
+-- | The path a way is.
+wayPath :: Way -> InputPath
+wayPath = InputPath . reverse
+
 -- | A flake whose inputs are to be locked.
 data Level place = Level
-  { lvPath :: !InputPath,
+  { lvWay :: !Way,
     lvInputs :: !(Map InputName (Declared place)),
     -- | What is said of its inputs over what it declares.
     lvOverrides :: !(Overrides place),
@@ -212,8 +220,8 @@ data Level place = Level
 data Held = Held
   { hdLock :: !LockFile,
     hdInputs :: !(Map InputName (NodeInput NodeKey)),
-    -- | The path of the flake the lock file is of, from which a path that is
-    -- followed in it starts.
+    -- | The path of the flake the lock file is of, from which the paths in
+    -- it start.
     hdPath :: !InputPath,
     hdStanding :: !Standing,
     -- | The entries on the way here, which none below may lead back to.
@@ -232,28 +240,29 @@ data Standing
     Unsettled
   deriving (Eq)
 
--- | What a flake's own lock file has for its inputs, given its path.
-heldBy :: InputPath -> LockFile -> Held
-heldBy path lock = Held lock (lockInputs lock) path Unsettled Set.empty
+-- | What a flake's own lock file has for its inputs, given the way to it.
+heldBy :: Way -> LockFile -> Held
+heldBy way lock = Held lock (lockInputs lock) (wayPath way) Unsettled Set.empty
 
 -- | The level of a flake that was read, over what is said of its inputs from
 -- above.
-readLevel :: InputPath -> place -> Map InputName FlakeInput -> Overrides place -> Held -> [FlakeRef] -> Level place
-readLevel path place inputs above =
-  Level path (Map.map declared inputs) (above `over` declaredOverrides path place inputs) place
+readLevel :: Way -> place -> Map InputName FlakeInput -> Overrides place -> Held -> [FlakeRef] -> Level place
+readLevel way place inputs above =
+  Level way (Map.map declared inputs) (above `over` declaredOverrides path place inputs) place
   where
+    path = wayPath way
     declared input = Declared (statement path place input) (fiIsFlake input)
 
 -- | The level of a flake that keeps its entry and is not read: its inputs
 -- are those the entry has, each from the reference its own entry was made
 -- from.
-heldLevel :: InputPath -> place -> Overrides place -> Held -> [FlakeRef] -> Level place
-heldLevel path place above held = Level path (Map.mapMaybe declared (hdInputs held)) above place held
+heldLevel :: Way -> place -> Overrides place -> Held -> [FlakeRef] -> Level place
+heldLevel way place above held = Level way (Map.mapMaybe declared (hdInputs held)) above place held
   where
     declared input = case input of
       Follows target -> Just (Declared (said (FromInput (hdPath held <> target))) True)
       LeadsTo key -> (\node -> Declared (said (FromReference (nodeOriginal node))) (nodeIsFlake node)) <$> Map.lookup key (lockNodes (hdLock held))
-    said source = Statement (Just source) (SaidByFlake path) place
+    said source = Statement (Just source) (SaidByFlake (wayPath way)) place
 
 -- ---------------------------------------------------------------------------
 -- Locking
@@ -261,7 +270,7 @@ heldLevel path place above held = Level path (Map.mapMaybe declared (hdInputs he
 
 -- | An input that is to have a node, and what its node is made from.
 data Pending place = Pending
-  { pnPath :: !(NonEmpty InputName),
+  { pnName :: !InputName,
     -- | The level it is an input of.
     pnLevel :: !(Level place),
     pnDeclared :: !(Declared place),
@@ -272,6 +281,13 @@ data Pending place = Pending
     -- | The entry the lock file has for it.
     pnEntry :: !(Maybe (NodeKey, LockedNode NodeKey))
   }
+
+pnWay :: Pending place -> Way
+pnWay pending = pnName pending : lvWay (pnLevel pending)
+
+-- | The path of an input as the command line asks for one.
+pnPath :: Pending place -> NonEmpty InputName
+pnPath pending = NonEmpty.reverse (pnName pending :| lvWay (pnLevel pending))
 
 -- | What locking came to.
 data Locking place = Locking
@@ -286,39 +302,30 @@ data Locking place = Locking
 -- every input is to be locked anew.
 lockFlake :: (Monad m) => Sources m place -> LockRequest -> place -> Map InputName FlakeInput -> LockFile -> m (Locking place)
 lockFlake sources request place inputs held = do
-  rootInputs <- enter sources (readLevel root place inputs (commandLineOverrides place (lrOverrides request)) (heldBy root held) [])
-  (lock, places) <- runStateT (unfoldLockFile pnPath locked rootInputs) Map.empty
+  rootInputs <- enter sources (readLevel [] place inputs (commandLineOverrides place (lrOverrides request)) (heldBy [] held) [])
+  (lock, places) <- runStateT (unfoldLockFile pnWay locked rootInputs) Map.empty
   let nodes = [(path, key) | (path, LeadsTo (key, _)) <- inputsByPath lock]
   checked sources (unmatched (srcContext sources) request (Set.fromList (map fst nodes))) >>= traverse_ (srcWarn sources)
   either (srcRefuse sources) pure (checkFollows lock)
   pure (Locking lock (Map.fromList [(key, at) | (path, key) <- nodes, Just at <- [Map.lookup path places]]))
   where
-    root = InputPath []
     -- The places of the inputs locked so far are all there is to remember.
     locked pending = StateT $ \places -> do
-      (node, at) <- whileLocking sources (pnPath pending) (lockInput sources request pending)
-      pure (node, maybe id (Map.insert (inputPath (pnPath pending))) at places)
-
--- | The path of an input of the flake at a path.
-below :: InputPath -> InputName -> NonEmpty InputName
-below (InputPath names) name = foldr NonEmpty.cons (pure name) names
-
--- | A path that is not the root's.
-inputPath :: NonEmpty InputName -> InputPath
-inputPath = InputPath . NonEmpty.toList
+      (node, at) <- whileLocking sources (pnWay pending) (lockInput sources request pending)
+      pure (node, maybe id (Map.insert (wayPath (pnWay pending))) at places)
 
 -- | The inputs of a level: what each follows, or what it takes to lock it.
 -- What is said of an input the flake has not is warned of.
 enter :: (Monad m) => Sources m place -> Level place -> m (Map InputName (NodeInput (Pending place)))
 enter sources level = do
   for_ stray $ \name ->
-    srcWarn sources ("input '" <> inputPathText (lvPath level) <> "' has an override for a non-existent input '" <> inputPathText (InputPath [name]) <> "'")
+    srcWarn sources ("input '" <> inputPathText (wayPath (lvWay level)) <> "' has an override for a non-existent input '" <> inputPathText (InputPath [name]) <> "'")
   pure (Map.mapWithKey input (lvInputs level))
   where
     stray = [name | (name, override) <- Map.toList (lvOverrides level), isJust (ovStatement override), Map.notMember name (lvInputs level)]
     input name declared = case stSource said of
       Just (FromInput target) -> Follows target
-      _ -> LeadsTo (Pending (lvPath level `below` name) level declared said (maybe Map.empty ovBelow override) (entry name))
+      _ -> LeadsTo (Pending name level declared said (maybe Map.empty ovBelow override) (entry name))
       where
         override = Map.lookup name (lvOverrides level)
         said = fromMaybe (dcStatement declared) (override >>= ovStatement)
@@ -343,17 +350,25 @@ lockInput sources request pending = do
 statedReference :: InputContext -> Pending place -> Checked FlakeRef
 statedReference ctx pending = case stSource (pnStatement pending) of
   Just (FromReference ref) -> pure ref
-  _ -> flakeRefFromAttrs ctx (Map.map (AttrString . TE.encodeUtf8) (Map.fromList [("type", schemeName SchemeIndirect), ("id", NonEmpty.last (pnPath pending))]))
+  _ -> flakeRefFromAttrs ctx (Map.map (AttrString . TE.encodeUtf8) (Map.fromList [("type", schemeName SchemeIndirect), ("id", pnName pending)]))
 
 -- | The entry an input keeps, if it does: one made from the reference it is
--- still given, and for a relative path one that starts at the same flake,
--- where the command line asks nothing else of it.
+-- still given, and for a relative path one that starts at the same flake
+-- ('startsAt'), where the command line asks nothing else of it.
 keptEntry :: InputContext -> LockRequest -> Pending place -> FlakeRef -> Maybe (NodeKey, LockedNode NodeKey)
 keptEntry ctx request pending ref = do
   entry <- pnEntry pending
   guard (stBy (pnStatement pending) /= SaidByCommandLine && Set.notMember (pnPath pending) (lrUpdates request))
-  guard (canonicalFlakeRef (nodeOriginal (snd entry)) == canonicalFlakeRef ref && nodeParent (snd entry) == parentOf ctx pending ref)
+  guard (canonicalFlakeRef (nodeOriginal (snd entry)) == canonicalFlakeRef ref)
+  guard (maybe (isNothing (nodeParent (snd entry))) (startsAt (lvHeld (pnLevel pending)) (snd entry)) (parentOf ctx pending ref))
   pure entry
+
+-- | Whether the relative path of an entry starts at the flake at a path from
+-- the root.  An input's own lock file names the flake by a path from that
+-- input, which may be the path of another flake from the root, so an entry of
+-- one is never said to.
+startsAt :: Held -> LockedNode key -> InputPath -> Bool
+startsAt held node path = hdPath held == InputPath [] && nodeParent node == Just path
 
 -- | The flake a relative path starts at, which its node names.
 parentOf :: InputContext -> Pending place -> FlakeRef -> Maybe InputPath
@@ -370,56 +385,69 @@ relativePath ctx = inputRelativePath ctx . flakeInput
 
 -- | The node of an input that keeps its entry.  Its inputs are those its
 -- entry has, unless its flake has to be read to know them.
+--
+-- What a flake that is not read says of the inputs of its inputs is not known.
+-- That matters where a flake above gives one of those inputs another
+-- reference, as by @inputs.a.inputs.b.inputs.c.url@: what @b@ says of the
+-- inputs of @c@ is lost while @b@ keeps its entry.  Upstream comes to the
+-- same.
 keepEntry :: (Monad m) => Sources m place -> LockRequest -> Pending place -> FlakeRef -> (NodeKey, LockedNode NodeKey) -> m (LockedNode (Pending place), Maybe place)
 keepEntry sources request pending ref (key, node)
   | Set.member key (hdAbove held) =
-      srcRefuse sources ("the lock file's entry for the input '" <> inputPathText path <> "' leads back to itself")
+      srcRefuse sources ("the lock file's entry for the input '" <> inputPathText (wayPath way) <> "' leads back to itself")
   | mustRead = do
       flake <- case relativePath (srcContext sources) ref of
         Just relative -> srcBeside sources (stPlace (pnStatement pending)) relative ref
         Nothing -> srcLocked sources (nodeLocked node)
-      withInputs (Just (ifPlace flake)) (readLevel path (ifPlace flake) (ifInputs flake) (pnOverrides pending) (heldBelow Unsettled) (lvAnew level))
-  | otherwise = withInputs Nothing (heldLevel path (lvPlace level) (pnOverrides pending) (heldBelow Settled) (lvAnew level))
+      withInputs (Just (ifPlace flake)) (readLevel way (ifPlace flake) (ifInputs flake) (pnOverrides pending) (heldBelow Unsettled) (lvAnew level))
+  | otherwise = withInputs Nothing (heldLevel way (lvPlace level) (pnOverrides pending) (heldBelow Settled) (lvAnew level))
   where
-    path = inputPath (pnPath pending)
+    way = pnWay pending
     level = pnLevel pending
     held = lvHeld level
     heldBelow standing = held {hdInputs = nodeInputs node, hdStanding = standing, hdAbove = Set.insert key (hdAbove held)}
     withInputs place next = (\inputs -> (node {nodeInputs = inputs}, place)) <$> enter sources next
     -- An entry does not say what an input was before it followed another, or
     -- was given a relative path, so where nothing said since does that, only
-    -- the flake can tell.
+    -- the flake can tell.  Below a flake that was not read this has been
+    -- asked, and nothing of it was so.
     mustRead =
       updatedBelow (pnPath pending) (lrUpdates request)
-        || (hdStanding held == Unsettled && any unexplained (Map.toList (nodeInputs node)))
-        || startsElsewhere (srcContext sources) (hdLock held) (hdAbove held) path (pnOverrides pending) (key, node)
+        || (hdStanding held == Unsettled && (any unexplained (Map.toList (nodeInputs node)) || startsElsewhere (srcContext sources) held way (pnOverrides pending) (key, node)))
     unexplained (name, input) = case input of
       Follows _ -> isNothing (Map.lookup name (pnOverrides pending) >>= ovStatement)
       LeadsTo _ -> False
 
--- | Whether an entry, given its path, has a relative input at any depth that
--- starts at another flake than its own, though nothing said from above gives
--- it one.  A flake above once gave the path, or the entry is of an input's
--- own lock file, where the way to each flake is another.  Upstream looks for
+-- | Whether an entry, given the way to it, has a relative input at any depth
+-- that does not start at its own flake ('startsAt'), though nothing said from
+-- above gives it another reference.  A flake above once gave the path, or
+-- still does, or the entry is of an input's own lock file.  Upstream looks for
 -- such an input beside the flake it read last, and may lock what is not there
--- when the lock file is used.
+-- when the lock file is used.  One of an own lock file counts too where a
+-- flake above is known to give it a path, as it is not kept for that either.
 --
 -- The flake such an input is of has to be read, and so has each on the way
 -- there, as no entry holds what a flake says of the inputs of its inputs.
-startsElsewhere :: InputContext -> LockFile -> Set NodeKey -> InputPath -> Overrides place -> (NodeKey, LockedNode NodeKey) -> Bool
-startsElsewhere ctx lock above path said (key, node) =
-  or
-    [ (isRelative ctx (nodeOriginal input) && nodeParent input /= Just path)
-        || startsElsewhere ctx lock onTheWay (inputPath (path `below` name)) (maybe Map.empty ovBelow override) (next, input)
-    | (name, LeadsTo next) <- Map.toList (nodeInputs node),
-      -- One that leads back to itself is refused where it is locked.
-      Set.notMember next onTheWay,
-      let override = Map.lookup name said,
-      isNothing (override >>= ovStatement),
-      Just input <- [Map.lookup next (lockNodes lock)]
-    ]
+-- That something is said of an input on the way changes nothing about that.
+startsElsewhere :: InputContext -> Held -> Way -> Overrides place -> (NodeKey, LockedNode NodeKey) -> Bool
+startsElsewhere ctx held = go (hdAbove held)
   where
-    onTheWay = Set.insert key above
+    go above way said (key, node) =
+      or
+        [ (isRelative ctx (nodeOriginal input) && maybe (not (startsAt held input (wayPath way))) givenPath (override >>= ovStatement))
+            || go onTheWay (name : way) (maybe Map.empty ovBelow override) (next, input)
+        | (name, LeadsTo next) <- Map.toList (nodeInputs node),
+          -- One that leads back to itself is refused where it is locked.
+          Set.notMember next onTheWay,
+          let override = Map.lookup name said,
+          Just input <- [Map.lookup next (lockNodes (hdLock held))]
+        ]
+      where
+        onTheWay = Set.insert key above
+    givenPath statementAbove = hdPath held /= InputPath [] && isPath (stSource statementAbove)
+    isPath source = case source of
+      Just (FromReference ref) -> isRelative ctx ref
+      _ -> False
 
 -- | Whether an input below the one at a path is to be updated.  In the order
 -- of paths, those below one come right after it.
@@ -433,11 +461,11 @@ lockAnew :: (Monad m) => Sources m place -> LockRequest -> Pending place -> Flak
 lockAnew sources request pending ref = do
   when (lrUnlocked request == RefuseUnlocked && not relative) $ do
     locked <- checked sources (inputLocked ctx (flakeInput ref))
-    unless locked $ srcRefuse sources ("cannot update unlocked flake input '" <> inputPathText path <> "' in pure mode")
+    unless locked $ srcRefuse sources ("cannot update unlocked flake input '" <> inputPathText (wayPath way) <> "' in pure mode")
   if dcIsFlake (pnDeclared pending) then lockFlakeInput else lockTree
   where
     ctx = srcContext sources
-    path = inputPath (pnPath pending)
+    way = pnWay pending
     said = pnStatement pending
     level = pnLevel pending
     relative = isRelative ctx ref
@@ -455,29 +483,35 @@ lockAnew sources request pending ref = do
       when (ref `elem` lvAnew level) $
         checked sources (flakeRefToString ctx ref) >>= \shown -> srcRefuse sources ("found circular import of flake '" <> bytesToTextLossy shown <> "'")
       own <- srcLockFile sources (ifPlace flake)
-      inputs <- enter sources (readLevel path (ifPlace flake) (ifInputs flake) (pnOverrides pending) (heldBy path own) (ref : lvAnew level))
+      inputs <- enter sources (readLevel way (ifPlace flake) (ifInputs flake) (pnOverrides pending) (heldBy way own) (ref : lvAnew level))
       pure (node locked inputs, Just (ifPlace flake))
 
 -- | What the command line asks of inputs that have no node of their own at
 -- the end, given the paths of those that do.
 unmatched :: InputContext -> LockRequest -> Set InputPath -> Checked [Text]
-unmatched ctx request nodes = (++ [update path | path <- map inputPath (Set.toList (lrUpdates request)), hasNone path]) <$> traverse override [(path, ref) | (path, ref) <- map (first inputPath) (Map.toList (lrOverrides request)), hasNone path]
+unmatched ctx request nodes = (++ updates) <$> overrides
   where
-    hasNone path = Set.notMember path nodes
+    overrides = traverse override [(path, ref) | (names, ref) <- Map.toList (lrOverrides request), Just path <- [missing names]]
+    updates = ["'" <> inputPathText path <> "' does not match any input of this flake" | Just path <- map missing (Set.toList (lrUpdates request))]
     override (path, ref) = do
       shown <- flakeRefToString ctx ref
       pure ("the flag '--override-input " <> inputPathText path <> " " <> bytesToTextLossy shown <> "' does not match any input")
-    update path = "'" <> inputPathText path <> "' does not match any input of this flake"
+    missing names
+      | Set.member path nodes = Nothing
+      | otherwise = Just path
+      where
+        path = InputPath (NonEmpty.toList names)
 
 -- ---------------------------------------------------------------------------
 -- Effects
 -- ---------------------------------------------------------------------------
 
--- | Name the input at a path, and those it is an input of, in what fails.
-whileLocking :: Sources m place -> NonEmpty InputName -> m a -> m a
-whileLocking sources path action = foldr (srcWithin sources . line . InputPath) action (NonEmpty.tail (NonEmpty.inits path))
-  where
-    line input = "while updating the flake input '" <> inputPathText input <> "'"
+-- | Name an input, given the way to it, and those it is an input of, in what
+-- fails.
+whileLocking :: Sources m place -> Way -> m a -> m a
+whileLocking sources way = case way of
+  [] -> id
+  _ : above -> whileLocking sources above . srcWithin sources ("while updating the flake input '" <> inputPathText (wayPath way) <> "'")
 
 -- | A checked step's result, its warnings given and its refusal raised.
 checked :: (Monad m) => Sources m place -> Checked a -> m a
