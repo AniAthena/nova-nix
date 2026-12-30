@@ -325,6 +325,7 @@ import Test.Eval
     testFetchGitTransport,
     testFetchGitWorkTrees,
     testFetchRetryIO,
+    testFetchTreeIO,
     testFirstArgumentOrderIO,
     testFixedOutputHash,
     testForgeFlakeIO,
@@ -406,6 +407,7 @@ import Test.Exceptions (testInterruptsPropagate)
 import Test.Exchange (testExchange, testExchangeIO)
 import Test.Fetch
   ( testExperimentalFeatures,
+    testFetchTreeArguments,
     testFetchUrls,
     testFlakeRefBuiltins,
     testFlakeRefs,
@@ -692,6 +694,7 @@ runSuite = do
           testAccessTokens,
           testCredentialRedirects,
           testLockedInputsIO,
+          testFetchTreeIO,
           testFetchGitWorkTrees,
           testGitWorkTreeRules,
           testPathInterp,
@@ -927,6 +930,7 @@ runSuite = do
           testFlakeRefs,
           testExperimentalFeatures,
           testFlakeRefBuiltins,
+          testFetchTreeArguments,
           testFlakeRegistry,
           testFlakeDirectories,
           testFlakeAttributes,
