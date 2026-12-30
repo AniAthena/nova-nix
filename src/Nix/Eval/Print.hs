@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE RankNTypes #-}
 
 -- | The value printers upstream writes values with.
 --
@@ -11,13 +12,17 @@
 -- the whole value, and @errorPrintOptions@ (print-options.hh), which cut
 -- an oversized value short so it cannot flood an error message.
 --
--- Neither option set forces anything, so in 'printValue' an element or
+-- Neither of these prints forces anything, so in 'printValue' an element or
 -- attribute not yet evaluated prints as upstream's thunk marker, and which
 -- ones do follows nova-nix's thunk allocation.  That is upstream's for a
 -- literal written in the list or set itself, for a function's argument,
 -- and for anything already forced.  It is not where upstream hands over a
 -- value without a thunk and nova-nix makes one (an indented string, a
 -- @~\/@ path).
+--
+-- 'printForced' prints the whole value too, and evaluates it as it goes, as
+-- @nix eval@ prints what it evaluated: a part that fails is printed as its
+-- error, and a derivation as its path.
 --
 -- Upstream's @printAmbiguous@ (print-ambiguous.cc) writes what
 -- @nix-instantiate --eval@ prints, and 'printAmbiguous' writes what
@@ -40,13 +45,16 @@ module Nix.Eval.Print
     printValue,
     printValueFrom,
     printCell,
+    ForcedCells (..),
+    printForced,
     printAmbiguous,
     printSymbol,
     formatXmlFloat,
   )
 where
 
-import Control.Monad.State.Strict (StateT, evalStateT, gets, lift, modify')
+import Control.Monad.State.Strict (StateT, evalStateT, gets, lift, mapStateT, modify')
+import Data.Bifunctor (first)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Builder as BB
@@ -140,6 +148,30 @@ data Shown = Shown
 -- | A print in progress, reading the C data layer as it goes.
 type Printer m = StateT Shown m
 
+-- | How a print comes by what it prints.
+data Printing m = Printing
+  { prOptions :: !PrintOptions,
+    -- | What the cell of an element or an attribute holds, or what is
+    -- printed in its place.
+    prCell :: Thunk -> m (Either Text NixValue),
+    -- | What is printed in place of a set, if anything is.
+    prSet :: AttrSet -> m (Maybe Text),
+    -- | The print of a value that is in another.
+    prInside :: forall a. m a -> m a
+  }
+
+-- | A print that evaluates nothing: a cell with no value yet prints as
+-- upstream's marker for a thunk, or for one whose force is still running.
+reading :: (MonadCData m) => PrintOptions -> Printing m
+reading options = Printing options cell (const (pure Nothing)) id
+  where
+    cell thunk =
+      readThunkValue thunk >>= \case
+        Just val -> pure (Right val)
+        Nothing -> do
+          underEvaluation <- thunkUnderEvaluation thunk
+          pure (Left (marker (if underEvaluation then "potential infinite recursion" else "thunk")))
+
 -- | A print that has shown and entered nothing yet.
 nothingShown :: Shown
 nothingShown = Shown 0 0 Set.empty
@@ -153,31 +185,54 @@ printValue options = printValueFrom options Nothing
 -- top is entered by, as upstream enters the @Value@ its caller hands over:
 -- @builtins.trace@'s argument (@prim_trace@ in primops.cc).
 printValueFrom :: (MonadCData m) => PrintOptions -> Maybe Thunk -> NixValue -> m Text
-printValueFrom options cell val = evalStateT (printAt options 0 cell val) nothingShown
+printValueFrom options cell val = evalStateT (printAt (reading options) 0 cell val) nothingShown
 
 -- | What a cell holds, read without forcing it, as upstream prints a
 -- @Value@ that may be a thunk still: 'printValueFrom' of its value and
 -- the cell once it has one, and otherwise upstream's marker for a thunk,
 -- or for a thunk whose force is still running.
 printCell :: (MonadCData m) => PrintOptions -> Thunk -> m Text
-printCell options cell = evalStateT (printThunk options 0 cell) nothingShown
+printCell options cell = evalStateT (printThunk (reading options) 0 cell) nothingShown
+
+-- | How 'printForced' evaluates what it comes to.
+data ForcedCells m = ForcedCells
+  { -- | A cell's value, or the message of the failure to evaluate it.
+    fcValue :: Thunk -> m (Either Text NixValue),
+    -- | The path of the derivation that a set is, if it is one: none for a
+    -- derivation that has no path.  Or the message of the failure to tell.
+    fcDerivation :: AttrSet -> m (Either Text (Maybe (Maybe Text))),
+    -- | Runs what prints a value that is in another, which a value with no
+    -- end has to be refused by.
+    fcInside :: forall a. m a -> m a
+  }
+
+-- | Render an evaluated value in full, evaluating each part of it as it is
+-- come to.  A part that fails prints as its error, and a derivation as its
+-- path and not as the set it is.
+printForced :: (MonadCData m) => ForcedCells m -> NixValue -> m Text
+printForced cells val = evalStateT (printAt printing 0 Nothing val) nothingShown
+  where
+    printing = Printing PrintInFull (fmap (first failed) . fcValue cells) (fmap (either (Just . failed) (fmap derivation)) . fcDerivation cells) (fcInside cells)
+    derivation path = marker ("derivation" <> foldMap (" " <>) path)
+    failed message = marker ("error: " <> withoutEscapes message)
+    withoutEscapes = TE.decodeUtf8Lenient . filterLogLine DropEscapes . TE.encodeUtf8
 
 -- | A value at a nesting depth, the top-level value being at 0, with the
 -- cell it was read from, which the top-level value has only when
 -- 'printValueFrom' is given one.
-printAt :: (MonadCData m) => PrintOptions -> Int -> Maybe Thunk -> NixValue -> Printer m Text
-printAt options depth cell val = case val of
+printAt :: (MonadCData m) => Printing m -> Int -> Maybe Thunk -> NixValue -> Printer m Text
+printAt printing depth cell val = case val of
   VInt n -> pure (T.pack (show n))
   VFloat f -> pure (formatXmlFloat f)
   VBool True -> pure "true"
   VBool False -> pure "false"
   VNull -> pure "null"
-  VStr bytes _ -> pure (printString options bytes)
+  VStr bytes _ -> pure (printString (prOptions printing) bytes)
   VPath p -> pure p
   VList cl -> do
     key <- lift (printedList cell cl)
-    entering repeatedMarker key (printList options depth cl)
-  VAttrs attrs -> entering repeatedMarker (Just (printedSet attrs)) (printAttrs options depth attrs)
+    entering repeatedMarker key (printList printing depth cl)
+  VAttrs attrs -> entering repeatedMarker (Just (printedSet attrs)) (lift (prSet printing attrs) >>= maybe (printAttrs printing depth attrs) pure)
   VLambda _ _ code -> lift (printLambda code)
   VBuiltin builtin [] -> pure (marker ("primop " <> builtinName builtin))
   VBuiltin builtin _ -> pure (marker ("partially applied primop " <> builtinName builtin))
@@ -203,28 +258,30 @@ printLambda code = do
 -- | Upstream's @printAttrs@.  A set's attributes count toward the bound
 -- after the attributes of any set inside them, as upstream counts one
 -- only once its value has printed.
-printAttrs :: (MonadCData m) => PrintOptions -> Int -> AttrSet -> Printer m Text
-printAttrs options depth attrs
+printAttrs :: (MonadCData m) => Printing m -> Int -> AttrSet -> Printer m Text
+printAttrs printing depth attrs
   | within depth (depthLimit options) = do
       ordered <- lift (orderedAttrs options attrs)
       bracketed "{" "}" <$> printBounded (attrLimit options) shownAttrs countAttr elidedAttrs (map printAttr ordered)
   | otherwise = pure "{ ... }"
   where
     printAttr (name, thunk) = do
-      shown <- printThunk options (depth + 1) thunk
+      shown <- printThunk printing (depth + 1) thunk
       pure (printSymbol name <> " = " <> shown <> ";")
+    options = prOptions printing
     countAttr counts = counts {shownAttrs = shownAttrs counts + 1}
     elidedAttrs left = elided left "attribute" "attributes"
 
 -- | Upstream's @printList@.  The elements are read only inside the depth
 -- bound, so a list past it prints as @[ ... ]@ without reading any.
-printList :: (MonadCData m) => PrintOptions -> Int -> CList -> Printer m Text
-printList options depth cl
+printList :: (MonadCData m) => Printing m -> Int -> CList -> Printer m Text
+printList printing depth cl
   | within depth (depthLimit options) = do
       thunks <- lift (clistThunks cl)
-      bracketed "[" "]" <$> printBounded (itemLimit options) shownItems countItem elidedItems (map (printThunk options (depth + 1) . Thunk) thunks)
+      bracketed "[" "]" <$> printBounded (itemLimit options) shownItems countItem elidedItems (map (printThunk printing (depth + 1) . Thunk) thunks)
   | otherwise = pure "[ ... ]"
   where
+    options = prOptions printing
     countItem counts = counts {shownItems = shownItems counts + 1}
     elidedItems left = elided left "item" "items"
 
@@ -255,16 +312,12 @@ orderedAttrs options attrs = inOrder <$> attrSetToAscList attrs
 importantAttrNames :: [Text]
 importantAttrNames = ["_type", "type"]
 
--- | An element or attribute value, read without forcing it: its value
--- once it has one, and otherwise upstream's marker for a thunk, or for a
--- thunk whose force is still running.
-printThunk :: (MonadCData m) => PrintOptions -> Int -> Thunk -> Printer m Text
-printThunk options depth thunk =
-  lift (readThunkValue thunk) >>= \case
-    Just val -> printAt options depth (Just thunk) val
-    Nothing -> do
-      underEvaluation <- lift (thunkUnderEvaluation thunk)
-      pure (marker (if underEvaluation then "potential infinite recursion" else "thunk"))
+-- | An element or attribute value: what its cell holds, or what is printed
+-- in its place.
+printThunk :: (MonadCData m) => Printing m -> Int -> Thunk -> Printer m Text
+printThunk printing depth thunk =
+  mapStateT (prInside printing) $
+    lift (prCell printing thunk) >>= either pure (printAt printing depth (Just thunk))
 
 -- | Upstream's @printLiteralString@: quoted and escaped so the lexer reads
 -- the same string back.  The cut and the count of what it left out are in
